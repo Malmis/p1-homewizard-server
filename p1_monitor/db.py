@@ -1,8 +1,8 @@
-"""SQLite database helpers with WAL mode and busy timeout."""
+"""SQLite database helpers with WAL mode, busy timeout, and safe migrations."""
 
 from contextlib import contextmanager
 import sqlite3
-from typing import Iterator
+from typing import Iterator, Set
 
 
 @contextmanager
@@ -21,8 +21,13 @@ def get_connection(db_path: str, timeout: float = 10.0) -> Iterator[sqlite3.Conn
         conn.close()
 
 
+def _table_columns(conn: sqlite3.Connection, table_name: str) -> Set[str]:
+    rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {row["name"] for row in rows}
+
+
 def init_db(db_path: str) -> None:
-    """Create tables and indexes, and enable WAL journal mode."""
+    """Create tables and indexes, enable WAL mode, and apply safe column migrations."""
     with get_connection(db_path) as conn:
         conn.execute("PRAGMA journal_mode = WAL")
         conn.execute("PRAGMA synchronous = NORMAL")
@@ -33,6 +38,7 @@ def init_db(db_path: str) -> None:
                 measured_at TEXT NOT NULL,
                 active_power_w REAL,
                 total_import_kwh REAL,
+                total_export_kwh REAL,
                 voltage_l1_v REAL,
                 voltage_l2_v REAL,
                 voltage_l3_v REAL,
@@ -56,10 +62,37 @@ def init_db(db_path: str) -> None:
                 date_str TEXT PRIMARY KEY,
                 total_kwh REAL NOT NULL,
                 total_cost REAL NOT NULL,
+                total_export_kwh REAL NOT NULL DEFAULT 0.0,
                 updated_at TEXT NOT NULL
             )
             """
         )
         conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS hourly_stats (
+                date_str TEXT NOT NULL,
+                hour INTEGER NOT NULL,
+                import_kwh REAL NOT NULL,
+                export_kwh REAL NOT NULL DEFAULT 0.0,
+                PRIMARY KEY (date_str, hour)
+            )
+            """
+        )
+
+        # Safe backward-compatible migrations for existing databases
+        m_cols = _table_columns(conn, "p1_measurements")
+        if "total_export_kwh" not in m_cols:
+            conn.execute("ALTER TABLE p1_measurements ADD COLUMN total_export_kwh REAL")
+
+        ds_cols = _table_columns(conn, "daily_stats")
+        if "total_export_kwh" not in ds_cols:
+            conn.execute(
+                "ALTER TABLE daily_stats ADD COLUMN total_export_kwh REAL NOT NULL DEFAULT 0.0"
+            )
+
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_measured_at ON p1_measurements(measured_at)"
+        )
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_hourly_date ON hourly_stats(date_str)"
         )

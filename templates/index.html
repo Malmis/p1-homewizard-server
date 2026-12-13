@@ -12,6 +12,7 @@
 </head>
 <body>
   <div class="container">
+    <!-- Top Header -->
     <div class="card header-bar">
       <div class="header-title">
         <h2>Energimonitor P1</h2>
@@ -19,6 +20,11 @@
         <span id="ws-status" class="status-pill status-connecting">Ansluter...</span>
       </div>
       <div class="controls">
+        <label class="tax-toggle" title="Inkludera energiskatt, elnätsavgift, påslag och moms i alla priser och kostnader">
+          <input type="checkbox" id="includeTaxToggle" onchange="onTaxToggleChange()">
+          <span>Inkl. skatt &amp; moms</span>
+        </label>
+        <button type="button" onclick="toggleSettings()" class="btn">⚙️ Inställningar</button>
         <button type="button" onclick="toggleTheme()">🌓 Tema</button>
         <button type="button" class="range-btn active" onclick="changeRange(1, this)">1h</button>
         <button type="button" class="range-btn" onclick="changeRange(6, this)">6h</button>
@@ -28,17 +34,69 @@
       </div>
     </div>
 
+    <!-- Collapsible Settings Panel -->
+    <div id="settings-panel" class="card settings-panel hidden">
+      <div class="section-header">
+        <h4>Pris-, skatte- &amp; säkringsinställningar</h4>
+        <button type="button" class="btn" onclick="resetSettings()">Återställ standard</button>
+      </div>
+      <p class="settings-hint">
+        Alla avgifter anges <strong>exkl. moms</strong> (spotpris från elprisetjustnu.se är exkl. moms). Inställningarna sparas i din webbläsare.
+      </p>
+      <div class="settings-grid">
+        <label>
+          <span>Energiskatt (kr/kWh)</span>
+          <input type="number" step="0.001" min="0" id="cfgEnergyTax" onchange="saveSettingsFromInputs()">
+        </label>
+        <label>
+          <span>Elnätsavgift (kr/kWh)</span>
+          <input type="number" step="0.01" min="0" id="cfgGridFee" onchange="saveSettingsFromInputs()">
+        </label>
+        <label>
+          <span>Elhandlarpåslag (kr/kWh)</span>
+          <input type="number" step="0.01" min="0" id="cfgSupplierMarkup" onchange="saveSettingsFromInputs()">
+        </label>
+        <label>
+          <span>Moms (%)</span>
+          <input type="number" step="1" min="0" max="100" id="cfgVatPct" onchange="saveSettingsFromInputs()">
+        </label>
+        <label>
+          <span>Huvudsäkring (A)</span>
+          <input type="number" step="1" min="6" max="100" id="cfgMainFuse" onchange="saveSettingsFromInputs()">
+        </label>
+      </div>
+    </div>
+
+    <!-- Live Chart & Phase Balance -->
     <div class="main-grid">
       <div class="card">
         <div class="chart-container"><canvas id="chart"></canvas></div>
       </div>
       <div class="card phase-card">
-        <h4>Fasbalans</h4>
+        <h4>Fasbalans &amp; Säkring (<span id="fuse-label">20</span> A)</h4>
         <div class="pie-container"><canvas id="pie"></canvas></div>
-        <div class="phase-grid">
-          <div><small class="phase-l1-label">L1</small><br><span id="phase-l1" class="phase-val">-</span></div>
-          <div><small class="phase-l2-label">L2</small><br><span id="phase-l2" class="phase-val">-</span></div>
-          <div><small class="phase-l3-label">L3</small><br><span id="phase-l3" class="phase-val">-</span></div>
+        <div class="phase-bars">
+          <div class="phase-bar-row">
+            <div class="phase-bar-head">
+              <span class="phase-l1-label">L1</span>
+              <span id="phase-l1" class="phase-val">- A</span>
+            </div>
+            <div class="progress-track"><div id="bar-l1" class="progress-fill" style="width:0%"></div></div>
+          </div>
+          <div class="phase-bar-row">
+            <div class="phase-bar-head">
+              <span class="phase-l2-label">L2</span>
+              <span id="phase-l2" class="phase-val">- A</span>
+            </div>
+            <div class="progress-track"><div id="bar-l2" class="progress-fill" style="width:0%"></div></div>
+          </div>
+          <div class="phase-bar-row">
+            <div class="phase-bar-head">
+              <span class="phase-l3-label">L3</span>
+              <span id="phase-l3" class="phase-val">- A</span>
+            </div>
+            <div class="progress-track"><div id="bar-l3" class="progress-fill" style="width:0%"></div></div>
+          </div>
         </div>
         <p id="total-a" class="phase-total">Totalt: - A</p>
         <p class="imbalance-row">
@@ -47,18 +105,30 @@
       </div>
     </div>
 
+    <!-- Live Stats -->
     <div class="stats">
-      <div class="stat-card">Effekt<span id="val-w" class="stat-val">- W</span></div>
+      <div class="stat-card">
+        <span id="label-w">Effekt</span>
+        <span id="val-w" class="stat-val">- W</span>
+      </div>
       <div class="stat-card">Ström (L1/L2/L3)<span id="val-a" class="stat-val">- A</span></div>
       <div class="stat-card">Spänning (L1/L2/L3)<span id="val-v-multi" class="stat-val">- V</span></div>
-      <div class="stat-card">Pris nu (kvart)<span id="val-price" class="stat-val">- kr</span></div>
+      <div class="stat-card">
+        <span id="label-price">Pris nu (spot)</span>
+        <span id="val-price" class="stat-val">- kr</span>
+      </div>
     </div>
 
+    <!-- History & Economy -->
     <div class="card">
       <div class="section-header">
         <h3>Historik &amp; Ekonomi</h3>
         <div class="controls">
-          <input type="date" id="hDate" onchange="loadHistory()">
+          <input type="date" id="hDate" onchange="onHistoryDateChange()">
+          <label id="prevYearToggleWrap" class="tax-toggle hidden" title="Visa jämförelsekurva från samma dag föregående år">
+            <input type="checkbox" id="showPrevYearToggle" checked onchange="renderHistoryCharts()">
+            <span id="prevYearToggleLabel">Jämför föreg. år</span>
+          </label>
           <div class="export-group">
             <button type="button" onclick="exportHistoryWattCSV()" class="btn">Effekt-CSV</button>
             <button type="button" onclick="savePNG('hChart')" class="btn">Effekt-PNG</button>
@@ -69,10 +139,26 @@
       </div>
 
       <div class="stats">
-        <div class="stat-card accent-emerald">Dygn (kWh)<span id="hKwh" class="stat-val">-</span></div>
-        <div class="stat-card accent-blue">Dygn (kr)<span id="hCost" class="stat-val">-</span></div>
-        <div class="stat-card accent-violet">Månad (kWh)<span id="monKwh" class="stat-val">-</span></div>
-        <div class="stat-card accent-fuchsia">Månad (kr)<span id="monCost" class="stat-val">-</span></div>
+        <div class="stat-card accent-emerald">
+          Dygn (kWh)
+          <span id="hKwh" class="stat-val">-</span>
+          <small id="hKwhSub" class="stat-sub"></small>
+        </div>
+        <div class="stat-card accent-blue">
+          <span id="hCostLabel">Dygn (kr)</span>
+          <span id="hCost" class="stat-val">-</span>
+          <small id="hCostSub" class="stat-sub"></small>
+        </div>
+        <div class="stat-card accent-violet">
+          Månad (kWh)
+          <span id="monKwh" class="stat-val">-</span>
+          <small id="monKwhSub" class="stat-sub"></small>
+        </div>
+        <div class="stat-card accent-fuchsia">
+          <span id="monCostLabel">Månad (kr)</span>
+          <span id="monCost" class="stat-val">-</span>
+          <small id="monCostSub" class="stat-sub"></small>
+        </div>
       </div>
 
       <div class="history-grid">
@@ -80,6 +166,69 @@
         <div class="chart-container"><canvas id="pChart"></canvas></div>
       </div>
 
+      <div id="day-cheapest-wrap" class="cheapest-strip hidden">
+        <strong>Billigaste fönster:</strong>
+        <div id="day-cheapest-pills" class="pill-list"></div>
+      </div>
+    </div>
+
+    <!-- Tomorrow Prices & Peak Hours (Effekttariff) -->
+    <div class="two-col-grid">
+      <div class="card">
+        <div class="section-header">
+          <h3>Morgondagens elpriser <span id="tomorrow-date" class="muted-text"></span></h3>
+          <button type="button" class="btn" onclick="loadTomorrowPrices()">Uppdatera</button>
+        </div>
+        <p id="tomorrow-empty" class="muted-text">Hämtar morgondagens priser...</p>
+        <div id="tomorrow-content" class="hidden">
+          <div class="chart-container chart-sm"><canvas id="tChart"></canvas></div>
+          <div class="cheapest-strip">
+            <strong>Billigast imorgon:</strong>
+            <div id="tomorrow-cheapest-pills" class="pill-list"></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="section-header">
+          <h3>Effekttoppar (Topp 3 timmar)</h3>
+          <span id="peaks-month" class="badge">-</span>
+        </div>
+        <div class="stats peaks-stats">
+          <div class="stat-card accent-amber">
+            Snitt Topp 3
+            <span id="peaks-avg" class="stat-val">- kW</span>
+          </div>
+          <div class="stat-card accent-cyan">
+            Aktuell timme
+            <span id="peaks-current" class="stat-val">- kW</span>
+            <small id="peaks-warn" class="stat-sub"></small>
+          </div>
+        </div>
+        <div id="peaks-list" class="peaks-list">
+          <p class="muted-text">Ingen mätdata för vald månad ännu.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- Yearly / Monthly Overview -->
+    <div class="card">
+      <div class="section-header">
+        <h3>Års- &amp; Månadsöversikt</h3>
+        <div class="controls">
+          <button type="button" class="btn" onclick="changeOverviewYear(-1)">◀</button>
+          <span id="overview-year" class="year-label">-</span>
+          <button type="button" class="btn" onclick="changeOverviewYear(1)">▶</button>
+        </div>
+      </div>
+      <div class="stats">
+        <div class="stat-card accent-emerald">År (kWh)<span id="yearKwh" class="stat-val">-</span></div>
+        <div class="stat-card accent-blue"><span id="yearCostLabel">År (kr)</span><span id="yearCost" class="stat-val">-</span></div>
+        <div class="stat-card accent-amber hidden" id="yearExportCard">År Export (kWh)<span id="yearExport" class="stat-val">-</span></div>
+      </div>
+      <div class="chart-container chart-sm" style="margin-top:16px;">
+        <canvas id="yChart"></canvas>
+      </div>
       <div class="footer-kred">
         <p>
           <a href="https://www.elprisetjustnu.se" target="_blank" rel="noopener noreferrer">
@@ -90,6 +239,9 @@
     </div>
   </div>
 
+  <script>
+    window.P1_DEFAULTS = {{ ui_defaults | tojson }};
+  </script>
   <script src="{{ url_for('static', filename='app.js') }}"></script>
 </body>
 </html>

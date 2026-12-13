@@ -15,15 +15,140 @@ const localDateFmt = new Intl.DateTimeFormat('sv-SE', {
   day: '2-digit',
 });
 
+const MONTH_NAMES_SV = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'Maj', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dec',
+];
+
+const SERVER_DEFAULTS = window.P1_DEFAULTS || {
+  mainFuseA: 20,
+  energyTaxSek: 0.439,
+  gridFeeSek: 0.30,
+  supplierMarkupSek: 0.05,
+  vatPct: 25,
+};
+
+let settings = loadSettings();
 let currentRangeHours = 1;
 let chart = null;
 let pie = null;
 let hChart = null;
 let pChart = null;
+let tChart = null;
+let yChart = null;
 let lastHistoryData = null;
+let lastTomorrowData = null;
+let lastYearlyData = null;
+let lastLiveMessage = null;
+let overviewYear = new Date().getFullYear();
 let visibleSeries = {};
 let ws = null;
 let wsReconnectDelayMs = 1000;
+
+function loadSettings() {
+  const defaults = {
+    includeTax: false,
+    energyTaxSek: SERVER_DEFAULTS.energyTaxSek,
+    gridFeeSek: SERVER_DEFAULTS.gridFeeSek,
+    supplierMarkupSek: SERVER_DEFAULTS.supplierMarkupSek,
+    vatPct: SERVER_DEFAULTS.vatPct,
+    mainFuseA: SERVER_DEFAULTS.mainFuseA,
+  };
+  try {
+    const raw = localStorage.getItem('p1_settings');
+    if (!raw) return defaults;
+    return { ...defaults, ...JSON.parse(raw) };
+  } catch {
+    return defaults;
+  }
+}
+
+function persistSettings() {
+  localStorage.setItem('p1_settings', JSON.stringify(settings));
+}
+
+function syncSettingsUI() {
+  document.getElementById('includeTaxToggle').checked = !!settings.includeTax;
+  document.getElementById('cfgEnergyTax').value = settings.energyTaxSek;
+  document.getElementById('cfgGridFee').value = settings.gridFeeSek;
+  document.getElementById('cfgSupplierMarkup').value = settings.supplierMarkupSek;
+  document.getElementById('cfgVatPct').value = settings.vatPct;
+  document.getElementById('cfgMainFuse').value = settings.mainFuseA;
+  document.getElementById('fuse-label').innerText = settings.mainFuseA;
+}
+
+function toggleSettings() {
+  document.getElementById('settings-panel').classList.toggle('hidden');
+}
+
+function resetSettings() {
+  settings = {
+    includeTax: settings.includeTax,
+    energyTaxSek: SERVER_DEFAULTS.energyTaxSek,
+    gridFeeSek: SERVER_DEFAULTS.gridFeeSek,
+    supplierMarkupSek: SERVER_DEFAULTS.supplierMarkupSek,
+    vatPct: SERVER_DEFAULTS.vatPct,
+    mainFuseA: SERVER_DEFAULTS.mainFuseA,
+  };
+  persistSettings();
+  syncSettingsUI();
+  rerenderAllPriceViews();
+}
+
+function saveSettingsFromInputs() {
+  const parsePos = (id, fallback) => {
+    const v = parseFloat(document.getElementById(id).value);
+    return Number.isFinite(v) && v >= 0 ? v : fallback;
+  };
+  settings.energyTaxSek = parsePos('cfgEnergyTax', SERVER_DEFAULTS.energyTaxSek);
+  settings.gridFeeSek = parsePos('cfgGridFee', SERVER_DEFAULTS.gridFeeSek);
+  settings.supplierMarkupSek = parsePos('cfgSupplierMarkup', SERVER_DEFAULTS.supplierMarkupSek);
+  settings.vatPct = parsePos('cfgVatPct', SERVER_DEFAULTS.vatPct);
+  settings.mainFuseA = Math.max(6, Math.round(parsePos('cfgMainFuse', SERVER_DEFAULTS.mainFuseA)));
+  persistSettings();
+  syncSettingsUI();
+  rerenderAllPriceViews();
+}
+
+function onTaxToggleChange() {
+  settings.includeTax = document.getElementById('includeTaxToggle').checked;
+  persistSettings();
+  rerenderAllPriceViews();
+}
+
+// --- Exact tax & fee math ---
+function extraFeesExVat() {
+  return settings.energyTaxSek + settings.gridFeeSek + settings.supplierMarkupSek;
+}
+
+function vatMultiplier() {
+  return 1 + (settings.vatPct / 100);
+}
+
+function effectiveUnitPrice(spotSekKwh) {
+  if (typeof spotSekKwh !== 'number' || Number.isNaN(spotSekKwh)) return null;
+  if (!settings.includeTax) return spotSekKwh;
+  return (spotSekKwh + extraFeesExVat()) * vatMultiplier();
+}
+
+function effectiveTotalCost(spotCostSek, totalKwh) {
+  if (typeof spotCostSek !== 'number' || Number.isNaN(spotCostSek)) return 0;
+  if (!settings.includeTax) return spotCostSek;
+  return (spotCostSek + (totalKwh || 0) * extraFeesExVat()) * vatMultiplier();
+}
+
+function rerenderAllPriceViews() {
+  const suffix = settings.includeTax ? 'inkl. skatt' : 'spot';
+  document.getElementById('label-price').innerText = `Pris nu (${suffix})`;
+  document.getElementById('hCostLabel').innerText = `Dygn (${suffix})`;
+  document.getElementById('monCostLabel').innerText = `Månad (${suffix})`;
+  document.getElementById('yearCostLabel').innerText = `År (${suffix})`;
+
+  if (lastLiveMessage) handleLiveMessage(lastLiveMessage, false);
+  if (lastHistoryData) renderHistoryData(lastHistoryData);
+  if (lastTomorrowData) renderTomorrowData(lastTomorrowData);
+  if (lastYearlyData) renderYearlyData(lastYearlyData);
+}
 
 function getLocalDateString(dateObj = new Date()) {
   return localDateFmt.format(dateObj);
@@ -73,7 +198,7 @@ function applyChartTheme(targetChart) {
 function toggleTheme() {
   const isDark = document.body.classList.toggle('dark');
   localStorage.setItem('theme', isDark ? 'dark' : 'light');
-  [chart, pie, hChart, pChart].forEach(applyChartTheme);
+  [chart, pie, hChart, pChart, tChart, yChart].forEach(applyChartTheme);
 }
 
 function applySavedTheme() {
@@ -126,12 +251,13 @@ function exportCSV() {
     alert('Ingen data att exportera');
     return;
   }
-  const lines = ['\ufeffTid;Effekt_W;Total_kWh;L1_V;L2_V;L3_V;L1_A;L2_A;L3_A'];
+  const lines = ['\ufeffTid;Effekt_W;Total_Import_kWh;Total_Export_kWh;L1_V;L2_V;L3_V;L1_A;L2_A;L3_A'];
   lastHistoryData.points.forEach((p) => {
     lines.push([
       p.measured_at,
       p.active_power_w ?? '',
       p.total_import_kwh ?? '',
+      p.total_export_kwh ?? '',
       p.voltage_l1_v ?? '',
       p.voltage_l2_v ?? '',
       p.voltage_l3_v ?? '',
@@ -143,6 +269,7 @@ function exportCSV() {
   downloadCSV(`p1_full_${document.getElementById('hDate').value}.csv`, `${lines.join('\n')}\n`);
 }
 
+// --- Main Live Chart ---
 async function initChart(hours = 1) {
   currentRangeHours = hours;
   try {
@@ -258,6 +385,174 @@ function updateChartsLive(m) {
   }
 }
 
+// --- History, Prev-Year Comparison & Cheapest Windows ---
+function renderCheapestPills(containerId, windows) {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  container.innerHTML = '';
+  (windows || []).forEach((w) => {
+    const eff = effectiveUnitPrice(w.avg_sek_kwh);
+    const pill = document.createElement('span');
+    pill.className = 'window-pill';
+    pill.innerText = `${w.hours}h: ${w.start}–${w.end} (${fmtNum(eff, 2)} kr/kWh)`;
+    container.appendChild(pill);
+  });
+}
+
+function renderHistoryCharts() {
+  if (!lastHistoryData) return;
+  const data = lastHistoryData;
+  const colors = getChartColors();
+  const showPrev = document.getElementById('showPrevYearToggle').checked && data.prev_year && data.prev_year.points.length > 0;
+
+  if (hChart) hChart.destroy();
+  const hDatasets = [
+    {
+      label: `Effekt ${data.date} (W)`,
+      data: (data.points || [])
+        .map((p) => ({ x: parseToLocalDate(p.measured_at), y: p.active_power_w }))
+        .filter((pt) => pt.x !== null),
+      borderColor: '#2563eb',
+      pointRadius: 0,
+      fill: true,
+      backgroundColor: 'rgba(37,99,235,0.08)',
+    },
+  ];
+
+  if (showPrev) {
+    hDatasets.push({
+      label: `Effekt ${data.prev_year.date} (W)`,
+      data: data.prev_year.points
+        .map((p) => ({ x: parseToLocalDate(p.measured_at), y: p.active_power_w }))
+        .filter((pt) => pt.x !== null),
+      borderColor: '#f97316',
+      borderDash: [5, 5],
+      borderWidth: 2,
+      pointRadius: 0,
+      fill: false,
+    });
+  }
+
+  hChart = new Chart(document.getElementById('hChart'), {
+    type: 'line',
+    data: { datasets: hDatasets },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: {
+          type: 'time',
+          ticks: { color: colors.text, callback: (v) => timeFmt.format(new Date(v)) },
+          grid: { color: colors.grid },
+        },
+        y: {
+          ticks: { color: colors.text },
+          grid: { color: colors.grid },
+        },
+      },
+      plugins: {
+        legend: { labels: { color: colors.text } },
+        tooltip: {
+          callbacks: {
+            title: (items) => (items.length ? fullTimeFmt.format(new Date(items[0].parsed.x)) : ''),
+          },
+        },
+      },
+    },
+  });
+
+  if (pChart) pChart.destroy();
+  const keys = Object.keys(data.prices || {}).sort();
+  let roll = 0;
+  const unitPrices = keys.map((k) => effectiveUnitPrice(data.prices[k]));
+  const rollData = keys.map((k, idx) => {
+    roll += (data.quarterly_kwh[k] || 0) * (unitPrices[idx] || 0);
+    return roll;
+  });
+
+  pChart = new Chart(document.getElementById('pChart'), {
+    data: {
+      labels: keys,
+      datasets: [
+        {
+          type: 'bar',
+          label: settings.includeTax ? 'Totalpris (kr/kWh)' : 'Spotpris (kr/kWh)',
+          data: unitPrices,
+          backgroundColor: 'rgba(245, 158, 11, 0.45)',
+          yAxisID: 'yP',
+        },
+        {
+          type: 'line',
+          label: 'Ack. Kostnad (kr)',
+          data: rollData,
+          borderColor: '#10b981',
+          yAxisID: 'yC',
+          pointRadius: 1,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { ticks: { color: colors.text }, grid: { color: colors.grid } },
+        yP: { position: 'left', ticks: { color: colors.text }, grid: { color: colors.grid } },
+        yC: { position: 'right', ticks: { color: colors.text }, grid: { drawOnChartArea: false } },
+      },
+      plugins: {
+        legend: { labels: { color: colors.text } },
+      },
+    },
+  });
+}
+
+function renderHistoryData(data) {
+  const dayCost = effectiveTotalCost(data.total_cost, data.total_kwh);
+  const monCost = effectiveTotalCost(data.monthly_cost, data.monthly_kwh);
+
+  document.getElementById('hKwh').innerText = `${fmtNum(data.total_kwh, 2)} kWh`;
+  document.getElementById('hCost').innerText = `${fmtNum(dayCost, 2)} kr`;
+  document.getElementById('monKwh').innerText = `${fmtNum(data.monthly_kwh, 1)} kWh`;
+  document.getElementById('monCost').innerText = `${fmtNum(monCost, 2)} kr`;
+
+  // Subtitles for previous-year comparison and solar export
+  const kwhSubParts = [];
+  const costSubParts = [];
+
+  if (data.prev_year) {
+    const py = data.prev_year;
+    const pyCost = effectiveTotalCost(py.total_cost, py.total_kwh);
+    const diffPct = py.total_kwh > 0 ? Math.round(((data.total_kwh - py.total_kwh) / py.total_kwh) * 100) : null;
+    const pctTxt = diffPct !== null ? ` (${diffPct > 0 ? '+' : ''}${diffPct}%)` : '';
+    kwhSubParts.push(`${py.date}: ${fmtNum(py.total_kwh, 2)} kWh${pctTxt}`);
+    costSubParts.push(`${py.date}: ${fmtNum(pyCost, 2)} kr`);
+
+    document.getElementById('prevYearToggleWrap').classList.remove('hidden');
+    document.getElementById('prevYearToggleLabel').innerText = `Jämför ${py.date}`;
+  } else {
+    document.getElementById('prevYearToggleWrap').classList.add('hidden');
+  }
+
+  if (data.total_export_kwh > 0) {
+    kwhSubParts.push(`Export: ${fmtNum(data.total_export_kwh, 2)} kWh`);
+  }
+
+  document.getElementById('hKwhSub').innerText = kwhSubParts.join(' · ');
+  document.getElementById('hCostSub').innerText = costSubParts.join(' · ');
+  document.getElementById('monKwhSub').innerText =
+    data.monthly_export_kwh > 0 ? `Export: ${fmtNum(data.monthly_export_kwh, 1)} kWh` : '';
+
+  const cheapestWrap = document.getElementById('day-cheapest-wrap');
+  if (data.cheapest_windows && data.cheapest_windows.length > 0) {
+    cheapestWrap.classList.remove('hidden');
+    renderCheapestPills('day-cheapest-pills', data.cheapest_windows);
+  } else {
+    cheapestWrap.classList.add('hidden');
+  }
+
+  renderHistoryCharts();
+}
+
 async function loadHistory() {
   try {
     const d = document.getElementById('hDate').value;
@@ -266,87 +561,187 @@ async function loadHistory() {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     lastHistoryData = data;
-
-    document.getElementById('hCost').innerText = `${fmtNum(data.total_cost, 2)} kr`;
-    document.getElementById('hKwh').innerText = `${fmtNum(data.total_kwh, 2)} kWh`;
-    document.getElementById('monKwh').innerText = `${fmtNum(data.monthly_kwh, 1)} kWh`;
-    document.getElementById('monCost').innerText = `${fmtNum(data.monthly_cost, 2)} kr`;
-
-    const colors = getChartColors();
-
-    if (hChart) hChart.destroy();
-    hChart = new Chart(document.getElementById('hChart'), {
-      type: 'line',
-      data: {
-        datasets: [{
-          label: 'Effekt (Watt)',
-          data: (data.points || [])
-            .map((p) => ({ x: parseToLocalDate(p.measured_at), y: p.active_power_w }))
-            .filter((pt) => pt.x !== null),
-          borderColor: '#2563eb',
-          pointRadius: 0,
-          fill: true,
-          backgroundColor: 'rgba(37,99,235,0.08)',
-        }],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: {
-          x: {
-            type: 'time',
-            ticks: { color: colors.text, callback: (v) => timeFmt.format(new Date(v)) },
-            grid: { color: colors.grid },
-          },
-          y: {
-            ticks: { color: colors.text },
-            grid: { color: colors.grid },
-          },
-        },
-        plugins: {
-          legend: { labels: { color: colors.text } },
-          tooltip: {
-            callbacks: {
-              title: (items) => (items.length ? fullTimeFmt.format(new Date(items[0].parsed.x)) : ''),
-            },
-          },
-        },
-      },
-    });
-
-    if (pChart) pChart.destroy();
-    const keys = Object.keys(data.prices || {}).sort();
-    let roll = 0;
-    const rollData = keys.map((k) => {
-      roll += (data.quarterly_kwh[k] || 0) * data.prices[k];
-      return roll;
-    });
-    pChart = new Chart(document.getElementById('pChart'), {
-      data: {
-        labels: keys,
-        datasets: [
-          { type: 'bar', label: 'Spotpris (kr/kWh)', data: keys.map((k) => data.prices[k]), backgroundColor: 'rgba(245, 158, 11, 0.45)', yAxisID: 'yP' },
-          { type: 'line', label: 'Ack. Kostnad (kr)', data: rollData, borderColor: '#10b981', yAxisID: 'yC', pointRadius: 1 },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        scales: {
-          x: { ticks: { color: colors.text }, grid: { color: colors.grid } },
-          yP: { position: 'left', ticks: { color: colors.text }, grid: { color: colors.grid } },
-          yC: { position: 'right', ticks: { color: colors.text }, grid: { drawOnChartArea: false } },
-        },
-        plugins: {
-          legend: { labels: { color: colors.text } },
-        },
-      },
-    });
+    renderHistoryData(data);
   } catch (err) {
     console.error('Fel i loadHistory:', err);
   }
 }
 
+function onHistoryDateChange() {
+  loadHistory();
+  const d = document.getElementById('hDate').value;
+  if (d && d.length >= 7) {
+    loadPeaks(d.slice(0, 7));
+  }
+}
+
+// --- Tomorrow's Prices ---
+function renderTomorrowData(data) {
+  document.getElementById('tomorrow-date').innerText = data.date ? `(${data.date})` : '';
+  const emptyEl = document.getElementById('tomorrow-empty');
+  const contentEl = document.getElementById('tomorrow-content');
+
+  if (!data.available) {
+    emptyEl.innerText = 'Morgondagens elpriser är inte publicerade ännu (släpps normalt ca kl. 13:00).';
+    emptyEl.classList.remove('hidden');
+    contentEl.classList.add('hidden');
+    return;
+  }
+
+  emptyEl.classList.add('hidden');
+  contentEl.classList.remove('hidden');
+
+  const colors = getChartColors();
+  const keys = Object.keys(data.prices).sort();
+  const vals = keys.map((k) => effectiveUnitPrice(data.prices[k]));
+
+  if (tChart) tChart.destroy();
+  tChart = new Chart(document.getElementById('tChart'), {
+    type: 'bar',
+    data: {
+      labels: keys,
+      datasets: [{
+        label: settings.includeTax ? 'Totalpris imorgon (kr/kWh)' : 'Spotpris imorgon (kr/kWh)',
+        data: vals,
+        backgroundColor: 'rgba(16, 185, 129, 0.5)',
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { ticks: { color: colors.text, maxTicksLimit: 12 }, grid: { color: colors.grid } },
+        y: { ticks: { color: colors.text }, grid: { color: colors.grid } },
+      },
+      plugins: { legend: { labels: { color: colors.text } } },
+    },
+  });
+
+  renderCheapestPills('tomorrow-cheapest-pills', data.cheapest_windows);
+}
+
+async function loadTomorrowPrices() {
+  try {
+    const res = await fetch('/api/prices/tomorrow');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    lastTomorrowData = await res.json();
+    renderTomorrowData(lastTomorrowData);
+  } catch (err) {
+    console.error('Fel i loadTomorrowPrices:', err);
+  }
+}
+
+// --- Peak Hours (Effekttariff) ---
+async function loadPeaks(monthStr) {
+  try {
+    const query = monthStr ? `?month=${encodeURIComponent(monthStr)}` : '';
+    const res = await fetch(`/api/peaks${query}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+
+    document.getElementById('peaks-month').innerText = data.month;
+    document.getElementById('peaks-avg').innerText = `${fmtNum(data.average_top3_kw, 2)} kW`;
+    document.getElementById('peaks-current').innerText =
+      typeof data.current_hour_kw === 'number' ? `${fmtNum(data.current_hour_kw, 2)} kW` : '-';
+
+    const warnEl = document.getElementById('peaks-warn');
+    const thirdKw = data.top_hours && data.top_hours.length >= 3 ? data.top_hours[2].kw : null;
+    if (thirdKw !== null && typeof data.current_hour_kw === 'number' && data.current_hour_kw >= thirdKw * 0.85) {
+      warnEl.innerText = data.current_hour_kw >= thirdKw ? '⚠️ Ny topp-3!' : '⚠️ Närmar sig topp-3';
+    } else {
+      warnEl.innerText = '';
+    }
+
+    const listEl = document.getElementById('peaks-list');
+    listEl.innerHTML = '';
+    if (!data.top_hours || data.top_hours.length === 0) {
+      listEl.innerHTML = '<p class="muted-text">Ingen mätdata för vald månad ännu.</p>';
+      return;
+    }
+
+    data.top_hours.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'peak-item';
+      row.innerHTML = `<span><span class="peak-rank">#${idx + 1}</span>${item.label}</span><span class="peak-kw">${fmtNum(item.kw, 2)} kW</span>`;
+      listEl.appendChild(row);
+    });
+  } catch (err) {
+    console.error('Fel i loadPeaks:', err);
+  }
+}
+
+// --- Yearly / Monthly Overview ---
+function renderYearlyData(data) {
+  document.getElementById('overview-year').innerText = data.year;
+  const yearCost = effectiveTotalCost(data.year_total_cost, data.year_total_kwh);
+  document.getElementById('yearKwh').innerText = `${fmtNum(data.year_total_kwh, 1)} kWh`;
+  document.getElementById('yearCost').innerText = `${fmtNum(yearCost, 2)} kr`;
+
+  const expCard = document.getElementById('yearExportCard');
+  if (data.year_total_export_kwh > 0) {
+    expCard.classList.remove('hidden');
+    document.getElementById('yearExport').innerText = `${fmtNum(data.year_total_export_kwh, 1)} kWh`;
+  } else {
+    expCard.classList.add('hidden');
+  }
+
+  const colors = getChartColors();
+  const months = data.months || [];
+  const kwhVals = months.map((m) => m.total_kwh);
+  const costVals = months.map((m) => Number(effectiveTotalCost(m.total_cost, m.total_kwh).toFixed(2)));
+
+  if (yChart) yChart.destroy();
+  yChart = new Chart(document.getElementById('yChart'), {
+    data: {
+      labels: MONTH_NAMES_SV,
+      datasets: [
+        {
+          type: 'bar',
+          label: 'Förbrukning (kWh)',
+          data: kwhVals,
+          backgroundColor: 'rgba(59, 130, 246, 0.5)',
+          yAxisID: 'yKwh',
+        },
+        {
+          type: 'line',
+          label: settings.includeTax ? 'Kostnad inkl. skatt (kr)' : 'Spotkostnad (kr)',
+          data: costVals,
+          borderColor: '#d946ef',
+          yAxisID: 'yKr',
+          tension: 0.2,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      scales: {
+        x: { ticks: { color: colors.text }, grid: { color: colors.grid } },
+        yKwh: { position: 'left', ticks: { color: colors.text }, grid: { color: colors.grid } },
+        yKr: { position: 'right', ticks: { color: colors.text }, grid: { drawOnChartArea: false } },
+      },
+      plugins: { legend: { labels: { color: colors.text } } },
+    },
+  });
+}
+
+async function loadMonthlyOverview(year) {
+  try {
+    const res = await fetch(`/api/monthly?year=${encodeURIComponent(year)}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    lastYearlyData = await res.json();
+    renderYearlyData(lastYearlyData);
+  } catch (err) {
+    console.error('Fel i loadMonthlyOverview:', err);
+  }
+}
+
+function changeOverviewYear(delta) {
+  overviewYear += delta;
+  loadMonthlyOverview(overviewYear);
+}
+
+// --- Live WebSocket Updates & Fuse Bars ---
 function setWsStatus(state, text) {
   const el = document.getElementById('ws-status');
   if (!el) return;
@@ -354,8 +749,24 @@ function setWsStatus(state, text) {
   el.innerText = text;
 }
 
+function updatePhaseBar(barId, labelId, currentA) {
+  const val = typeof currentA === 'number' && !Number.isNaN(currentA) ? Math.abs(currentA) : 0;
+  const fuse = Math.max(1, settings.mainFuseA || 20);
+  const pct = Math.min(100, Math.round((val / fuse) * 100));
+
+  document.getElementById(labelId).innerText = `${fmtNum(currentA, 1)} A (${pct}%)`;
+  const bar = document.getElementById(barId);
+  bar.style.width = `${pct}%`;
+  bar.classList.remove('warn', 'danger');
+  if (pct >= 90) {
+    bar.classList.add('danger');
+  } else if (pct >= 75) {
+    bar.classList.add('warn');
+  }
+}
+
 function updatePhaseImbalance(currents) {
-  const valid = currents.filter((c) => typeof c === 'number' && !Number.isNaN(c));
+  const valid = currents.filter((c) => typeof c === 'number' && !Number.isNaN(c)).map(Math.abs);
   const el = document.getElementById('phase-imbalance');
   if (!el || valid.length === 0) return;
 
@@ -372,34 +783,54 @@ function updatePhaseImbalance(currents) {
   }
 }
 
-function handleLiveMessage(m) {
-  document.getElementById('val-w').innerText =
-    typeof m.active_power_w === 'number' ? `${Math.round(m.active_power_w)} W` : '- W';
+function handleLiveMessage(m, pushToCharts = true) {
+  lastLiveMessage = m;
+
+  const powerEl = document.getElementById('val-w');
+  const powerLabel = document.getElementById('label-w');
+  if (typeof m.active_power_w === 'number') {
+    const rounded = Math.round(m.active_power_w);
+    powerEl.innerText = `${rounded} W`;
+    if (rounded < 0) {
+      powerEl.classList.add('exporting');
+      powerLabel.innerText = 'Effekt (Export ☀️)';
+    } else {
+      powerEl.classList.remove('exporting');
+      powerLabel.innerText = 'Effekt';
+    }
+  } else {
+    powerEl.innerText = '- W';
+  }
+
   document.getElementById('val-a').innerText =
     `${fmtNum(m.active_current_l1_a, 1)} / ${fmtNum(m.active_current_l2_a, 1)} / ${fmtNum(m.active_current_l3_a, 1)} A`;
   document.getElementById('val-v-multi').innerText =
     `${fmtNum(m.voltage_l1_v, 0)} / ${fmtNum(m.voltage_l2_v, 0)} / ${fmtNum(m.voltage_l3_v, 0)} V`;
+
+  const effPrice = effectiveUnitPrice(m.price_sek_kwh);
   document.getElementById('val-price').innerText =
-    typeof m.price_sek_kwh === 'number' ? `${m.price_sek_kwh.toFixed(2)} kr` : '- kr';
+    typeof effPrice === 'number' ? `${effPrice.toFixed(2)} kr` : '- kr';
 
   const currents = [
     m.active_current_l1_a ?? 0,
     m.active_current_l2_a ?? 0,
     m.active_current_l3_a ?? 0,
   ];
-  document.getElementById('phase-l1').innerText = `${fmtNum(m.active_current_l1_a, 1)} A`;
-  document.getElementById('phase-l2').innerText = `${fmtNum(m.active_current_l2_a, 1)} A`;
-  document.getElementById('phase-l3').innerText = `${fmtNum(m.active_current_l3_a, 1)} A`;
+  updatePhaseBar('bar-l1', 'phase-l1', m.active_current_l1_a);
+  updatePhaseBar('bar-l2', 'phase-l2', m.active_current_l2_a);
+  updatePhaseBar('bar-l3', 'phase-l3', m.active_current_l3_a);
   document.getElementById('total-a').innerText = `Totalt: ${fmtNum(m.total_current_a, 1)} A`;
 
   updatePhaseImbalance(currents);
 
   if (pie) {
-    pie.data.datasets[0].data = currents;
+    pie.data.datasets[0].data = currents.map(Math.abs);
     pie.update('none');
   }
 
-  updateChartsLive(m);
+  if (pushToCharts) {
+    updateChartsLive(m);
+  }
 }
 
 function connectWebSocket() {
@@ -415,7 +846,7 @@ function connectWebSocket() {
   ws.onmessage = (event) => {
     try {
       const m = JSON.parse(event.data);
-      handleLiveMessage(m);
+      handleLiveMessage(m, true);
     } catch (err) {
       console.error('Ogiltigt WebSocket-meddelande:', err);
     }
@@ -440,7 +871,11 @@ function changeRange(hours, btn) {
 
 window.addEventListener('load', () => {
   applySavedTheme();
-  document.getElementById('hDate').value = getLocalDateString();
+  syncSettingsUI();
+
+  const todayStr = getLocalDateString();
+  document.getElementById('hDate').value = todayStr;
+  overviewYear = parseInt(todayStr.slice(0, 4), 10);
 
   const colors = getChartColors();
   pie = new Chart(document.getElementById('pie'), {
@@ -461,7 +896,11 @@ window.addEventListener('load', () => {
     },
   });
 
+  rerenderAllPriceViews();
   initChart(currentRangeHours);
   loadHistory();
+  loadTomorrowPrices();
+  loadPeaks(todayStr.slice(0, 7));
+  loadMonthlyOverview(overviewYear);
   connectWebSocket();
 });

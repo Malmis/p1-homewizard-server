@@ -12,8 +12,8 @@ from flask_sock import Sock
 from .collector import SubscriberHub
 from .config import Config
 from .db import get_connection, init_db
-from .prices import PriceCache
-from .stats import get_day_history
+from .prices import PriceCache, get_tomorrow_prices_summary
+from .stats import get_day_history, get_monthly_overview, get_monthly_peaks
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,15 @@ def create_app(
 
     @app.route("/")
     def index():
-        return render_template("index.html", elomrade=cfg.elomrade)
+        ui_defaults = {
+            "elomrade": cfg.elomrade,
+            "mainFuseA": cfg.main_fuse_a,
+            "energyTaxSek": cfg.default_energy_tax_sek,
+            "gridFeeSek": cfg.default_grid_fee_sek,
+            "supplierMarkupSek": cfg.default_supplier_markup_sek,
+            "vatPct": cfg.default_vat_pct,
+        }
+        return render_template("index.html", elomrade=cfg.elomrade, ui_defaults=ui_defaults)
 
     @app.route("/api/health")
     def api_health():
@@ -57,6 +65,8 @@ def create_app(
                 "status": "ok",
                 "elomrade": cfg.elomrade,
                 "timezone": cfg.timezone_name,
+                "main_fuse_a": cfg.main_fuse_a,
+                "notifications_enabled": bool(cfg.notify_webhook_url),
             }
         )
 
@@ -80,6 +90,59 @@ def create_app(
         except Exception as exc:
             logger.exception("Failed loading history for %s: %s", target_date, exc)
             return jsonify({"error": "Kunde inte läsa historik."}), 500
+
+    @app.route("/api/prices/tomorrow")
+    def api_prices_tomorrow():
+        try:
+            summary = get_tomorrow_prices_summary(cfg.db_path, cfg.elomrade, cfg.tz)
+            return jsonify(summary)
+        except Exception as exc:
+            logger.exception("Failed loading tomorrow's prices: %s", exc)
+            return jsonify({"error": "Kunde inte hämta morgondagens priser."}), 500
+
+    @app.route("/api/peaks")
+    def api_peaks():
+        month_str = request.args.get("month")
+        now_local = datetime.now(cfg.tz)
+        if not month_str:
+            year, month = now_local.year, now_local.month
+        else:
+            try:
+                parsed = datetime.strptime(month_str, "%Y-%m")
+                year, month = parsed.year, parsed.month
+            except ValueError:
+                return (
+                    jsonify({"error": "Ogiltigt månadsformat. Använd YYYY-MM."}),
+                    400,
+                )
+
+        try:
+            peaks = get_monthly_peaks(year, month, cfg.db_path, cfg.elomrade, cfg.tz, now=now_local)
+            return jsonify(peaks)
+        except Exception as exc:
+            logger.exception("Failed computing peaks for %04d-%02d: %s", year, month, exc)
+            return jsonify({"error": "Kunde inte beräkna effekttoppar."}), 500
+
+    @app.route("/api/monthly")
+    def api_monthly():
+        raw_year = request.args.get("year")
+        now_local = datetime.now(cfg.tz)
+        if not raw_year:
+            year = now_local.year
+        else:
+            try:
+                year = int(raw_year)
+                if year < 2000 or year > 2100:
+                    raise ValueError("out of range")
+            except ValueError:
+                return jsonify({"error": "Ogiltigt årtal."}), 400
+
+        try:
+            overview = get_monthly_overview(year, cfg.db_path, cfg.elomrade, cfg.tz, today=now_local.date())
+            return jsonify(overview)
+        except Exception as exc:
+            logger.exception("Failed loading monthly overview for %d: %s", year, exc)
+            return jsonify({"error": "Kunde inte läsa månadsöversikt."}), 500
 
     @app.route("/api/series")
     def api_series():

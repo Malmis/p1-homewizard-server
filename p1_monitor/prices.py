@@ -1,10 +1,10 @@
-"""Spot price fetching, caching, and quarter-hour key helpers."""
+"""Spot price fetching, caching, quarter-hour keys, and cheapest-window finder."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 import logging
 import threading
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional, Sequence
 from zoneinfo import ZoneInfo
 
 import requests
@@ -46,6 +46,52 @@ def normalize_prices(raw_data: list) -> Dict[str, float]:
         prices = expanded
 
     return prices
+
+
+def _slot_end_label(start_key: str, slot_count: int) -> str:
+    h, m = map(int, start_key.split(":"))
+    total_min = h * 60 + m + slot_count * 15
+    end_h = (total_min // 60) % 24
+    end_m = total_min % 60
+    if total_min == 24 * 60:
+        return "24:00"
+    return f"{end_h:02d}:{end_m:02d}"
+
+
+def find_cheapest_windows(
+    prices: Dict[str, float],
+    hours_list: Sequence[int] = (1, 2, 3, 4),
+) -> List[Dict[str, Any]]:
+    """Find the cheapest contiguous N-hour windows from a quarterly price map."""
+    if not prices:
+        return []
+    keys = sorted(prices.keys())
+    vals = [prices[k] for k in keys]
+    results: List[Dict[str, Any]] = []
+
+    for hours in hours_list:
+        slots = hours * 4
+        if len(vals) < slots:
+            continue
+        best_idx = 0
+        window_sum = sum(vals[:slots])
+        best_sum = window_sum
+        for i in range(1, len(vals) - slots + 1):
+            window_sum += vals[i + slots - 1] - vals[i - 1]
+            if window_sum < best_sum:
+                best_sum = window_sum
+                best_idx = i
+        start_key = keys[best_idx]
+        end_key = _slot_end_label(start_key, slots)
+        results.append(
+            {
+                "hours": hours,
+                "start": start_key,
+                "end": end_key,
+                "avg_sek_kwh": round(best_sum / slots, 4),
+            }
+        )
+    return results
 
 
 def get_prices_for_date(
@@ -90,7 +136,7 @@ def get_prices_for_date(
                 except Exception as exc:
                     logger.warning("Failed saving prices for %s: %s", date_str, exc)
                 return prices
-        else:
+        elif resp.status_code != 404:
             logger.warning(
                 "Price API returned HTTP %s for %s (%s)",
                 resp.status_code,
@@ -126,7 +172,6 @@ class PriceCache:
                 self._date = today
                 self._prices = fetched
             elif self._date != today:
-                # New day started and fetch failed: avoid showing yesterday's prices silently.
                 self._date = today
                 self._prices = {}
             return dict(self._prices)
@@ -141,3 +186,21 @@ class PriceCache:
             self.refresh(current)
         with self._lock:
             return self._prices.get(get_price_key(current))
+
+
+def get_tomorrow_prices_summary(
+    db_path: str,
+    elomrade: str,
+    tz: ZoneInfo,
+    today: Optional[date] = None,
+) -> Dict[str, Any]:
+    """Return tomorrow's spot prices and cheapest contiguous hour windows."""
+    base_today = today or datetime.now(tz).date()
+    tomorrow = base_today + timedelta(days=1)
+    prices = get_prices_for_date(tomorrow, db_path, elomrade)
+    return {
+        "date": tomorrow.strftime("%Y-%m-%d"),
+        "available": bool(prices),
+        "prices": prices,
+        "cheapest_windows": find_cheapest_windows(prices) if prices else [],
+    }

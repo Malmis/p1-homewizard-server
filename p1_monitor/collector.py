@@ -11,6 +11,7 @@ import requests
 
 from .config import Config
 from .db import get_connection
+from .notifications import AlertManager
 from .prices import PriceCache
 
 logger = logging.getLogger(__name__)
@@ -39,12 +40,24 @@ def parse_p1_payload(
     now_utc: datetime,
     price_sek_kwh: Optional[float],
 ) -> Dict[str, Any]:
-    """Normalize a HomeWizard P1 /api/v1/data response."""
+    """Normalize a HomeWizard P1 /api/v1/data response (including solar export)."""
     now_str = now_utc.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
-    v1 = _safe_float(raw.get("active_voltage_l1_v") if raw.get("active_voltage_l1_v") is not None else raw.get("voltage_l1_v"))
-    v2 = _safe_float(raw.get("active_voltage_l2_v") if raw.get("active_voltage_l2_v") is not None else raw.get("voltage_l2_v"))
-    v3 = _safe_float(raw.get("active_voltage_l3_v") if raw.get("active_voltage_l3_v") is not None else raw.get("voltage_l3_v"))
+    v1 = _safe_float(
+        raw.get("active_voltage_l1_v")
+        if raw.get("active_voltage_l1_v") is not None
+        else raw.get("voltage_l1_v")
+    )
+    v2 = _safe_float(
+        raw.get("active_voltage_l2_v")
+        if raw.get("active_voltage_l2_v") is not None
+        else raw.get("voltage_l2_v")
+    )
+    v3 = _safe_float(
+        raw.get("active_voltage_l3_v")
+        if raw.get("active_voltage_l3_v") is not None
+        else raw.get("voltage_l3_v")
+    )
 
     c1 = _safe_float(raw.get("active_current_l1_a"))
     c2 = _safe_float(raw.get("active_current_l2_a"))
@@ -59,17 +72,25 @@ def parse_p1_payload(
         total_import_raw = raw.get("total_import_t1_kwh")
     total_import_kwh = _optional_float(total_import_raw)
 
+    total_export_raw = raw.get("total_power_export_kwh")
+    if total_export_raw is None:
+        total_export_raw = raw.get("total_export_kwh")
+    if total_export_raw is None:
+        total_export_raw = raw.get("total_power_export_t1_kwh")
+    total_export_kwh = _optional_float(total_export_raw)
+
     return {
         "measured_at": now_str,
         "active_power_w": active_power_w,
         "total_import_kwh": total_import_kwh,
+        "total_export_kwh": total_export_kwh,
         "voltage_l1_v": v1,
         "voltage_l2_v": v2,
         "voltage_l3_v": v3,
         "active_current_l1_a": c1,
         "active_current_l2_a": c2,
         "active_current_l3_a": c3,
-        "total_current_a": round(c1 + c2 + c3, 3),
+        "total_current_a": round(abs(c1) + abs(c2) + abs(c3), 3),
         "price_sek_kwh": price_sek_kwh,
     }
 
@@ -100,7 +121,6 @@ class SubscriberHub:
             try:
                 q.put_nowait(message)
             except queue.Full:
-                # Drop oldest message so slow clients stay up to date without breaking others.
                 try:
                     q.get_nowait()
                     q.put_nowait(message)
@@ -114,6 +134,7 @@ def store_measurement(db_path: str, payload: Dict[str, Any]) -> None:
         payload["measured_at"],
         payload["active_power_w"],
         payload["total_import_kwh"],
+        payload.get("total_export_kwh"),
         payload["voltage_l1_v"],
         payload["voltage_l2_v"],
         payload["voltage_l3_v"],
@@ -125,10 +146,10 @@ def store_measurement(db_path: str, payload: Dict[str, Any]) -> None:
         conn.execute(
             """
             INSERT INTO p1_measurements (
-                measured_at, active_power_w, total_import_kwh,
+                measured_at, active_power_w, total_import_kwh, total_export_kwh,
                 voltage_l1_v, voltage_l2_v, voltage_l3_v,
                 active_current_l1_a, active_current_l2_a, active_current_l3_a
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             vals,
         )
@@ -140,9 +161,10 @@ def collector_loop(
     hub: SubscriberHub,
     stop_event: Optional[threading.Event] = None,
 ) -> None:
-    """Continuously poll the HomeWizard P1 meter, save to DB, and broadcast."""
+    """Continuously poll the HomeWizard P1 meter, save to DB, check alerts, and broadcast."""
     url = f"http://{config.p1_ip}/api/v1/data"
     session = requests.Session()
+    alerts = AlertManager(config)
     consecutive_errors = 0
 
     while stop_event is None or not stop_event.is_set():
@@ -158,12 +180,14 @@ def collector_loop(
 
             store_measurement(config.db_path, payload)
             hub.broadcast(payload)
+            alerts.check_measurement(payload)
 
             if consecutive_errors > 0:
                 logger.info("Reconnected to HomeWizard P1 at %s", config.p1_ip)
                 consecutive_errors = 0
         except requests.RequestException as exc:
             consecutive_errors += 1
+            alerts.check_offline()
             if consecutive_errors in (1, 6, 30) or consecutive_errors % 60 == 0:
                 logger.warning(
                     "Failed polling HomeWizard P1 at %s (attempt %d): %s",
