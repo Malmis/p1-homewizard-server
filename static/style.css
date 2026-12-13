@@ -150,13 +150,35 @@ body.dark .status-disconnected { color: #f87171; }
   color: var(--muted);
 }
 
-.settings-grid input {
+.settings-grid input,
+.settings-grid select {
   padding: 8px 10px;
   border: 1px solid var(--border);
   background: var(--bg);
   color: var(--text);
   border-radius: 6px;
-  font-size: 0.95rem;
+  font-size: 0.92rem;
+}
+
+.fixed-fee-setting {
+  grid-column: span 2;
+}
+
+.inline-field {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.inline-field input {
+  flex: 1 1 90px;
+  min-width: 80px;
+}
+
+@media (max-width: 640px) {
+  .fixed-fee-setting {
+    grid-column: span 1;
+  }
 }
 
 .main-grid {

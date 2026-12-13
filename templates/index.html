@@ -60,9 +60,20 @@
           <span>Moms (%)</span>
           <input type="number" step="1" min="0" max="100" id="cfgVatPct" onchange="saveSettingsFromInputs()">
         </label>
-        <label>
-          <span>Fast elnätsavgift (kr/mån inkl. moms)</span>
-          <input type="number" step="1" min="0" id="cfgFixedMonthlyFee" onchange="saveSettingsFromInputs()">
+        <label class="fixed-fee-setting">
+          <span>Fast elnätsavgift (kr)</span>
+          <div class="inline-field">
+            <input type="number" step="1" min="0" id="cfgFixedFeeAmount" onchange="saveSettingsFromInputs()">
+            <select id="cfgFixedFeePeriod" onchange="saveSettingsFromInputs()">
+              <option value="year">kr/år</option>
+              <option value="month">kr/mån</option>
+            </select>
+            <select id="cfgFixedFeeVat" onchange="saveSettingsFromInputs()">
+              <option value="ex_vat">exkl. moms</option>
+              <option value="incl_vat">inkl. moms</option>
+            </select>
+          </div>
+          <small id="cfgFixedFeePreview" class="muted-text"></small>
         </label>
         <label>
           <span>Huvudsäkring (A)</span>

@@ -47,19 +47,29 @@ let ws = null;
 let wsReconnectDelayMs = 1000;
 
 function loadSettings() {
+  const serverMonthly = SERVER_DEFAULTS.fixedMonthlyFeeSek || 0;
   const defaults = {
     includeTax: false,
     energyTaxSek: SERVER_DEFAULTS.energyTaxSek,
     gridFeeSek: SERVER_DEFAULTS.gridFeeSek,
     supplierMarkupSek: SERVER_DEFAULTS.supplierMarkupSek,
     vatPct: SERVER_DEFAULTS.vatPct,
-    fixedMonthlyFeeSek: SERVER_DEFAULTS.fixedMonthlyFeeSek || 0,
+    fixedFeeAmount: serverMonthly,
+    fixedFeePeriod: serverMonthly > 0 ? 'month' : 'year',
+    fixedFeeVat: serverMonthly > 0 ? 'incl_vat' : 'ex_vat',
     mainFuseA: SERVER_DEFAULTS.mainFuseA,
   };
   try {
     const raw = localStorage.getItem('p1_settings');
     if (!raw) return defaults;
-    return { ...defaults, ...JSON.parse(raw) };
+    const parsed = JSON.parse(raw);
+    // Backward compatibility with previous fixedMonthlyFeeSek key
+    if (parsed.fixedFeeAmount === undefined && parsed.fixedMonthlyFeeSek > 0) {
+      parsed.fixedFeeAmount = parsed.fixedMonthlyFeeSek;
+      parsed.fixedFeePeriod = 'month';
+      parsed.fixedFeeVat = 'incl_vat';
+    }
+    return { ...defaults, ...parsed };
   } catch {
     return defaults;
   }
@@ -69,15 +79,30 @@ function persistSettings() {
   localStorage.setItem('p1_settings', JSON.stringify(settings));
 }
 
+function computeFixedMonthlyInclVat() {
+  const amount = Number(settings.fixedFeeAmount) || 0;
+  if (amount <= 0) return 0;
+  const monthly = settings.fixedFeePeriod === 'year' ? amount / 12 : amount;
+  return settings.fixedFeeVat === 'ex_vat' ? monthly * vatMultiplier() : monthly;
+}
+
 function syncSettingsUI() {
   document.getElementById('includeTaxToggle').checked = !!settings.includeTax;
   document.getElementById('cfgEnergyTax').value = settings.energyTaxSek;
   document.getElementById('cfgGridFee').value = settings.gridFeeSek;
   document.getElementById('cfgSupplierMarkup').value = settings.supplierMarkupSek;
   document.getElementById('cfgVatPct').value = settings.vatPct;
-  document.getElementById('cfgFixedMonthlyFee').value = settings.fixedMonthlyFeeSek;
+  document.getElementById('cfgFixedFeeAmount').value = settings.fixedFeeAmount;
+  document.getElementById('cfgFixedFeePeriod').value = settings.fixedFeePeriod;
+  document.getElementById('cfgFixedFeeVat').value = settings.fixedFeeVat;
   document.getElementById('cfgMainFuse').value = settings.mainFuseA;
   document.getElementById('fuse-label').innerText = settings.mainFuseA;
+
+  const previewEl = document.getElementById('cfgFixedFeePreview');
+  const monthlyIncl = computeFixedMonthlyInclVat();
+  previewEl.innerText = monthlyIncl > 0
+    ? `= ${monthlyIncl.toFixed(2)} kr/mån inkl. moms`
+    : 'Ingen fast avgift inlagd';
 }
 
 function toggleSettings() {
@@ -85,13 +110,16 @@ function toggleSettings() {
 }
 
 function resetSettings() {
+  const serverMonthly = SERVER_DEFAULTS.fixedMonthlyFeeSek || 0;
   settings = {
     includeTax: settings.includeTax,
     energyTaxSek: SERVER_DEFAULTS.energyTaxSek,
     gridFeeSek: SERVER_DEFAULTS.gridFeeSek,
     supplierMarkupSek: SERVER_DEFAULTS.supplierMarkupSek,
     vatPct: SERVER_DEFAULTS.vatPct,
-    fixedMonthlyFeeSek: SERVER_DEFAULTS.fixedMonthlyFeeSek || 0,
+    fixedFeeAmount: serverMonthly,
+    fixedFeePeriod: serverMonthly > 0 ? 'month' : 'year',
+    fixedFeeVat: serverMonthly > 0 ? 'incl_vat' : 'ex_vat',
     mainFuseA: SERVER_DEFAULTS.mainFuseA,
   };
   persistSettings();
@@ -108,7 +136,9 @@ function saveSettingsFromInputs() {
   settings.gridFeeSek = parsePos('cfgGridFee', SERVER_DEFAULTS.gridFeeSek);
   settings.supplierMarkupSek = parsePos('cfgSupplierMarkup', SERVER_DEFAULTS.supplierMarkupSek);
   settings.vatPct = parsePos('cfgVatPct', SERVER_DEFAULTS.vatPct);
-  settings.fixedMonthlyFeeSek = parsePos('cfgFixedMonthlyFee', SERVER_DEFAULTS.fixedMonthlyFeeSek || 0);
+  settings.fixedFeeAmount = parsePos('cfgFixedFeeAmount', 0);
+  settings.fixedFeePeriod = document.getElementById('cfgFixedFeePeriod').value;
+  settings.fixedFeeVat = document.getElementById('cfgFixedFeeVat').value;
   settings.mainFuseA = Math.max(6, Math.round(parsePos('cfgMainFuse', SERVER_DEFAULTS.mainFuseA)));
   persistSettings();
   syncSettingsUI();
@@ -123,7 +153,7 @@ function onTaxToggleChange() {
 
 function fixedMonthlyFee() {
   if (!settings.includeTax) return 0;
-  return Number(settings.fixedMonthlyFeeSek) || 0;
+  return computeFixedMonthlyInclVat();
 }
 
 function fixedDailyFee(dateStr) {
