@@ -84,7 +84,7 @@ def create_app(
                     400,
                 )
 
-        compare_mode = request.args.get("compare", "auto").strip()
+        compare_mode = request.args.get("compare", "prev_day,prev_week").strip()
         try:
             history = get_day_history(
                 target_date, cfg.db_path, cfg.elomrade, cfg.tz, compare_mode=compare_mode
@@ -94,7 +94,7 @@ def create_app(
             return (
                 jsonify(
                     {
-                        "error": "Ogiltig jämförelseparameter. Använd auto, none, prev_month, prev_2m, prev_3m, prev_6m, prev_year eller YYYY-MM-DD."
+                        "error": "Ogiltig jämförelseparameter. Använd prev_day, prev_week, prev_month, prev_2m, prev_3m, prev_6m, prev_year, auto, none eller YYYY-MM-DD."
                     }
                 ),
                 400,

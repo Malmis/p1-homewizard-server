@@ -126,12 +126,15 @@
         <div class="controls">
           <input type="date" id="hDate" onchange="onHistoryDateChange()">
           <select id="compareMode" onchange="onCompareModeChange()" title="Välj jämförelseperiod för effektgraf och dygnsförbrukning">
-            <option value="auto">Jämför: Automatisk (år → mån)</option>
+            <option value="prev_day,prev_week">Jämför: Föregående dag &amp; vecka</option>
+            <option value="prev_day">Jämför: Föregående dag (igår)</option>
+            <option value="prev_week">Jämför: Föregående vecka (-7 dagar)</option>
             <option value="prev_month">Jämför: Föregående månad</option>
             <option value="prev_2m">Jämför: 2 månader sedan</option>
             <option value="prev_3m">Jämför: 3 månader sedan</option>
             <option value="prev_6m">Jämför: 6 månader sedan</option>
             <option value="prev_year">Jämför: Föregående år</option>
+            <option value="auto">Jämför: Automatisk (år → mån → vecka → dag)</option>
             <option value="custom">Jämför: Valfritt datum...</option>
             <option value="none">Ingen jämförelse</option>
           </select>

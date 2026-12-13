@@ -222,6 +222,8 @@ body.dark .stat-val.exporting { color: #4ade80; }
   margin-top: 4px;
   font-size: 0.78rem;
   color: var(--muted);
+  white-space: pre-line;
+  line-height: 1.35;
 }
 
 .accent-emerald { border-bottom: 4px solid #10b981; }

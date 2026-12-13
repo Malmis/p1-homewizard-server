@@ -263,8 +263,8 @@ def test_timezone_day_attribution_prev_year_and_daily_stats_caching(tmp_path):
     _seed_measurement(db_path, "2026-07-10T22:20:00Z", 1000.0, 103.0, 21.0)
 
     with patch("p1_monitor.prices.requests.get") as mock_get:
-        hist_10 = get_day_history(date(2026, 7, 10), db_path, "SE3", STOCKHOLM)
-        hist_11 = get_day_history(date(2026, 7, 11), db_path, "SE3", STOCKHOLM)
+        hist_10 = get_day_history(date(2026, 7, 10), db_path, "SE3", STOCKHOLM, compare_mode="prev_year")
+        hist_11 = get_day_history(date(2026, 7, 11), db_path, "SE3", STOCKHOLM, compare_mode="prev_year")
         mock_get.assert_not_called()
 
     assert hist_10["total_kwh"] == 0.0
@@ -481,5 +481,40 @@ def test_previous_month_and_custom_day_comparison(tmp_path):
     app = create_app(config=Config(db_path=db_path, elomrade="SE3"))
     client = app.test_client()
     assert client.get("/api/history?date=2026-12-13&compare=invalid").status_code == 400
+
+
+def test_default_prev_day_and_prev_week_comparison(tmp_path):
+    db_path = str(tmp_path / "week_day.db")
+    init_db(db_path)
+
+    with get_connection(db_path) as conn:
+        for ds, p in (("2026-12-06", 1.0), ("2026-12-12", 1.2), ("2026-12-13", 1.5)):
+            conn.execute(
+                "INSERT INTO daily_prices (date_str, json_data) VALUES (?, ?)",
+                (ds, json.dumps(_make_96_prices(p))),
+            )
+
+    # Previous week (2026-12-06)
+    _seed_measurement(db_path, "2026-12-06T08:00:00Z", 1000.0, 10.0)
+    _seed_measurement(db_path, "2026-12-06T08:30:00Z", 1000.0, 14.0)
+    # Previous day (2026-12-12)
+    _seed_measurement(db_path, "2026-12-12T08:00:00Z", 1200.0, 20.0)
+    _seed_measurement(db_path, "2026-12-12T08:30:00Z", 1200.0, 22.0)
+    # Target day (2026-12-13)
+    _seed_measurement(db_path, "2026-12-13T08:00:00Z", 1500.0, 30.0)
+    _seed_measurement(db_path, "2026-12-13T08:30:00Z", 1500.0, 33.0)
+
+    with patch("p1_monitor.prices.requests.get") as mock_get:
+        hist = get_day_history(date(2026, 12, 13), db_path, "SE3", STOCKHOLM)
+        mock_get.assert_not_called()
+
+    assert len(hist["comparisons"]) == 2
+    assert hist["comparisons"][0]["date"] == "2026-12-12"
+    assert hist["comparisons"][0]["label"] == "Igår"
+    assert hist["comparisons"][0]["total_kwh"] == 2.0
+    assert hist["comparisons"][1]["date"] == "2026-12-06"
+    assert hist["comparisons"][1]["label"] == "Förra veckan"
+    assert hist["comparisons"][1]["total_kwh"] == 4.0
+
 
 

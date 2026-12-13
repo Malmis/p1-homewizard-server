@@ -399,12 +399,19 @@ function renderCheapestPills(containerId, windows) {
   });
 }
 
+const COMPARE_COLORS = ['#f97316', '#06b6d4', '#a855f7', '#ec4899'];
+
+function getComparisonsList(data) {
+  if (Array.isArray(data.comparisons)) return data.comparisons;
+  const single = data.comparison || data.prev_year;
+  return single ? [single] : [];
+}
+
 function renderHistoryCharts() {
   if (!lastHistoryData) return;
   const data = lastHistoryData;
   const colors = getChartColors();
-  const comp = data.comparison || data.prev_year;
-  const showComp = comp && comp.points && comp.points.length > 0;
+  const comps = getComparisonsList(data);
 
   if (hChart) hChart.destroy();
   const hDatasets = [
@@ -420,19 +427,21 @@ function renderHistoryCharts() {
     },
   ];
 
-  if (showComp) {
+  comps.forEach((comp, idx) => {
+    if (!comp.points || !comp.points.length) return;
+    const prefix = comp.label && comp.label !== comp.date ? `${comp.label} (${comp.date})` : comp.date;
     hDatasets.push({
-      label: `Effekt ${comp.date} (W)`,
+      label: `${prefix} (W)`,
       data: comp.points
         .map((p) => ({ x: parseToLocalDate(p.measured_at), y: p.active_power_w }))
         .filter((pt) => pt.x !== null),
-      borderColor: '#f97316',
-      borderDash: [5, 5],
+      borderColor: COMPARE_COLORS[idx % COMPARE_COLORS.length],
+      borderDash: idx === 0 ? [5, 5] : [2, 4],
       borderWidth: 2,
       pointRadius: 0,
       fill: false,
     });
-  }
+  });
 
   hChart = new Chart(document.getElementById('hChart'), {
     type: 'line',
@@ -516,32 +525,35 @@ function renderHistoryData(data) {
   document.getElementById('monKwh').innerText = `${fmtNum(data.monthly_kwh, 1)} kWh`;
   document.getElementById('monCost').innerText = `${fmtNum(monCost, 2)} kr`;
 
-  const kwhSubParts = [];
-  const costSubParts = [];
-  const comp = data.comparison || data.prev_year;
+  const kwhSubLines = [];
+  const costSubLines = [];
+  const comps = getComparisonsList(data);
   const statusEl = document.getElementById('compareStatus');
   const mode = document.getElementById('compareMode').value;
 
-  if (comp) {
+  comps.forEach((comp) => {
     const compCost = effectiveTotalCost(comp.total_cost, comp.total_kwh);
     const diffPct = comp.total_kwh > 0 ? Math.round(((data.total_kwh - comp.total_kwh) / comp.total_kwh) * 100) : null;
     const pctTxt = diffPct !== null ? ` (${diffPct > 0 ? '+' : ''}${diffPct}%)` : '';
-    kwhSubParts.push(`${comp.date}: ${fmtNum(comp.total_kwh, 2)} kWh${pctTxt}`);
-    costSubParts.push(`${comp.date}: ${fmtNum(compCost, 2)} kr`);
-    statusEl.classList.add('hidden');
-  } else if (mode !== 'none' && mode !== 'auto' && data.comparison_requested_date) {
-    statusEl.innerText = `Ingen data för ${data.comparison_requested_date}`;
+    const tag = comp.label || comp.date;
+    kwhSubLines.push(`${tag}: ${fmtNum(comp.total_kwh, 2)} kWh${pctTxt}`);
+    costSubLines.push(`${tag}: ${fmtNum(compCost, 2)} kr`);
+  });
+
+  const reqDates = data.comparison_requested_dates || [];
+  if (comps.length === 0 && mode !== 'none' && mode !== 'auto' && reqDates.length > 0) {
+    statusEl.innerText = `Ingen data för ${reqDates.join(', ')}`;
     statusEl.classList.remove('hidden');
   } else {
     statusEl.classList.add('hidden');
   }
 
   if (data.total_export_kwh > 0) {
-    kwhSubParts.push(`Export: ${fmtNum(data.total_export_kwh, 2)} kWh`);
+    kwhSubLines.push(`Export: ${fmtNum(data.total_export_kwh, 2)} kWh`);
   }
 
-  document.getElementById('hKwhSub').innerText = kwhSubParts.join(' · ');
-  document.getElementById('hCostSub').innerText = costSubParts.join(' · ');
+  document.getElementById('hKwhSub').innerText = kwhSubLines.join('\n');
+  document.getElementById('hCostSub').innerText = costSubLines.join('\n');
   document.getElementById('monKwhSub').innerText =
     data.monthly_export_kwh > 0 ? `Export: ${fmtNum(data.monthly_export_kwh, 1)} kWh` : '';
 
@@ -567,13 +579,13 @@ function getCompareQueryValue() {
 
 function onCompareModeChange() {
   const mode = document.getElementById('compareMode').value;
-  localStorage.setItem('p1_compare_mode', mode);
+  localStorage.setItem('p1_compare_mode_v2', mode);
   const customInput = document.getElementById('compareDate');
   if (mode === 'custom') {
     customInput.classList.remove('hidden');
     if (!customInput.value) {
       const d = parseToLocalDate(`${document.getElementById('hDate').value}T12:00:00Z`) || new Date();
-      d.setMonth(d.getMonth() - 1);
+      d.setDate(d.getDate() - 7);
       customInput.value = getLocalDateString(d);
     }
   } else {
@@ -907,7 +919,7 @@ window.addEventListener('load', () => {
   document.getElementById('hDate').value = todayStr;
   overviewYear = parseInt(todayStr.slice(0, 4), 10);
 
-  const savedCompare = localStorage.getItem('p1_compare_mode');
+  const savedCompare = localStorage.getItem('p1_compare_mode_v2');
   if (savedCompare && savedCompare !== 'custom') {
     const sel = document.getElementById('compareMode');
     if ([...sel.options].some((o) => o.value === savedCompare)) {

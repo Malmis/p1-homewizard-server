@@ -186,34 +186,97 @@ COMPARE_MONTH_OFFSETS = {
     "prev_year": 12,
 }
 
+COMPARE_DAY_OFFSETS = {
+    "prev_day": 1,
+    "prev_week": 7,
+}
 
-def resolve_comparison(
+COMPARE_LABELS = {
+    "prev_day": "Igår",
+    "prev_week": "Förra veckan",
+    "prev_month": "Förra månaden",
+    "prev_2m": "2 mån sedan",
+    "prev_3m": "3 mån sedan",
+    "prev_6m": "6 mån sedan",
+    "prev_year": "Förra året",
+}
+
+DEFAULT_COMPARE_MODE = "prev_day,prev_week"
+
+
+def _resolve_single_compare(
+    target_date: date,
+    token: str,
+    db_path: str,
+    elomrade: str,
+    tz: ZoneInfo,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Resolve one comparison token into (comparison_dict_or_none, requested_date_str)."""
+    if token in COMPARE_DAY_OFFSETS:
+        cdate = target_date - timedelta(days=COMPARE_DAY_OFFSETS[token])
+        comp = get_day_comparison(target_date, cdate, db_path, elomrade, tz)
+        if comp is not None:
+            comp["label"] = COMPARE_LABELS[token]
+        return comp, cdate.strftime("%Y-%m-%d")
+
+    if token in COMPARE_MONTH_OFFSETS:
+        cdate = subtract_months(target_date, COMPARE_MONTH_OFFSETS[token])
+        comp = get_day_comparison(target_date, cdate, db_path, elomrade, tz)
+        if comp is not None:
+            comp["label"] = COMPARE_LABELS[token]
+        return comp, cdate.strftime("%Y-%m-%d")
+
+    # Explicit YYYY-MM-DD date
+    cdate = datetime.strptime(token, "%Y-%m-%d").date()
+    comp = get_day_comparison(target_date, cdate, db_path, elomrade, tz)
+    if comp is not None:
+        comp["label"] = cdate.strftime("%Y-%m-%d")
+    return comp, cdate.strftime("%Y-%m-%d")
+
+
+def resolve_comparisons(
     target_date: date,
     compare_mode: str,
     db_path: str,
     elomrade: str,
     tz: ZoneInfo,
-) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-    """Resolve comparison data and requested comparison date string for a compare mode."""
-    mode = (compare_mode or "auto").strip().lower()
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """Resolve one or more comparisons for a compare mode (supports comma-separated tokens)."""
+    mode = (compare_mode or DEFAULT_COMPARE_MODE).strip().lower()
     if mode == "none":
-        return None, None
+        return [], []
 
     if mode == "auto":
-        # Prefer same day previous year; fall back to same day previous month.
-        for candidate in (same_day_previous_year(target_date), subtract_months(target_date, 1)):
+        candidates = [
+            ("prev_year", same_day_previous_year(target_date)),
+            ("prev_month", subtract_months(target_date, 1)),
+            ("prev_week", target_date - timedelta(days=7)),
+            ("prev_day", target_date - timedelta(days=1)),
+        ]
+        for key, candidate in candidates:
             comp = get_day_comparison(target_date, candidate, db_path, elomrade, tz)
             if comp is not None:
-                return comp, candidate.strftime("%Y-%m-%d")
-        return None, None
+                comp["label"] = COMPARE_LABELS[key]
+                return [comp], [candidate.strftime("%Y-%m-%d")]
+        return [], []
 
-    if mode in COMPARE_MONTH_OFFSETS:
-        cdate = subtract_months(target_date, COMPARE_MONTH_OFFSETS[mode])
-        return get_day_comparison(target_date, cdate, db_path, elomrade, tz), cdate.strftime("%Y-%m-%d")
+    tokens = [t.strip() for t in mode.split(",") if t.strip()]
+    if not tokens:
+        return [], []
 
-    # Explicit YYYY-MM-DD date
-    cdate = datetime.strptime(mode, "%Y-%m-%d").date()
-    return get_day_comparison(target_date, cdate, db_path, elomrade, tz), cdate.strftime("%Y-%m-%d")
+    results: List[Dict[str, Any]] = []
+    requested: List[str] = []
+    seen_dates = set()
+
+    for token in tokens[:4]:
+        comp, req_date = _resolve_single_compare(target_date, token, db_path, elomrade, tz)
+        if req_date and req_date not in seen_dates:
+            seen_dates.add(req_date)
+            requested.append(req_date)
+            if comp is not None:
+                results.append(comp)
+
+    return results, requested
 
 
 def _ensure_day_cached(
@@ -324,9 +387,9 @@ def get_day_history(
     db_path: str,
     elomrade: str,
     tz: ZoneInfo,
-    compare_mode: str = "auto",
+    compare_mode: str = DEFAULT_COMPARE_MODE,
 ) -> Dict[str, Any]:
-    """Return full history data, prices, cheapest windows, stats, and day comparison."""
+    """Return full history data, prices, cheapest windows, stats, and day comparisons."""
     prices = get_prices_for_date(target_date, db_path, elomrade)
     start_utc, end_utc = local_day_utc_bounds(target_date, tz)
 
@@ -347,11 +410,12 @@ def get_day_history(
     mon_cost, mon_kwh, mon_export = calculate_period_stats(
         target_date.replace(day=1), target_date, db_path, elomrade, tz
     )
-    comparison, comparison_requested_date = resolve_comparison(
+    comparisons, requested_dates = resolve_comparisons(
         target_date, compare_mode, db_path, elomrade, tz
     )
+    first_comp = comparisons[0] if comparisons else None
     prev_year_str = same_day_previous_year(target_date).strftime("%Y-%m-%d")
-    prev_year = comparison if (comparison and comparison["date"] == prev_year_str) else None
+    prev_year = next((c for c in comparisons if c["date"] == prev_year_str), None)
 
     return {
         "date": target_date.strftime("%Y-%m-%d"),
@@ -365,8 +429,10 @@ def get_day_history(
         "cheapest_windows": find_cheapest_windows(prices) if prices else [],
         "quarterly_kwh": {k: round(v, 4) for k, v in quarterly_kwh.items()},
         "points": pts,
-        "comparison": comparison,
-        "comparison_requested_date": comparison_requested_date,
+        "comparisons": comparisons,
+        "comparison": first_comp,
+        "comparison_requested_dates": requested_dates,
+        "comparison_requested_date": requested_dates[0] if requested_dates else None,
         "prev_year": prev_year,
     }
 
