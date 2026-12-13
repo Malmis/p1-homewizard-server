@@ -34,6 +34,13 @@ def fmt(value, decimals: int = 1, unit: str = "") -> str:
 
 
 def main() -> None:
+    try:
+        from p1_monitor.config import load_env_file
+
+        load_env_file()
+    except ImportError:
+        pass
+
     parser = argparse.ArgumentParser(
         description="Läs och visa realtidsdata från HomeWizard P1."
     )

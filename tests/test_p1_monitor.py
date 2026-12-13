@@ -517,4 +517,43 @@ def test_default_prev_day_and_prev_week_comparison(tmp_path):
     assert hist["comparisons"][1]["total_kwh"] == 4.0
 
 
+def test_config_loads_dotenv_file_and_respects_existing_env(tmp_path, monkeypatch):
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# Local settings\n"
+        "P1_IP=192.168.2.143\n"
+        'ELOMRADE="SE4"\n'
+        "MAIN_FUSE_A=25\n"
+        "ENERGY_TAX_SEK=0.36\n"
+        "GRID_FEE_SEK=0.205\n"
+        "SUPPLIER_MARKUP_SEK=0.0735\n"
+        "FIXED_MONTHLY_FEE_SEK=639.58\n",
+        encoding="utf-8",
+    )
+
+    for key in (
+        "P1_IP",
+        "ELOMRADE",
+        "MAIN_FUSE_A",
+        "ENERGY_TAX_SEK",
+        "GRID_FEE_SEK",
+        "SUPPLIER_MARKUP_SEK",
+        "FIXED_MONTHLY_FEE_SEK",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
+    # Existing OS env var takes precedence over .env
+    monkeypatch.setenv("ELOMRADE", "SE3")
+
+    cfg = Config.from_env(env_path=env_file)
+    assert cfg.p1_ip == "192.168.2.143"
+    assert cfg.elomrade == "SE3"
+    assert cfg.main_fuse_a == 25
+    assert cfg.default_energy_tax_sek == pytest.approx(0.36)
+    assert cfg.default_grid_fee_sek == pytest.approx(0.205)
+    assert cfg.default_supplier_markup_sek == pytest.approx(0.0735)
+    assert cfg.default_fixed_monthly_fee_sek == pytest.approx(639.58)
+
+
+
 

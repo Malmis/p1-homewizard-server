@@ -28,7 +28,14 @@ pip install -r requirements.txt
 ```
 
 ### 2. Konfiguration
-Systemet konfigureras via miljövariabler (med standardvärden i `p1_monitor/config.py`):
+Kopiera `.env.example` till `.env` i samma mapp som `p1-server.py` och redigera dina värden (`.env` laddas automatiskt vid start och ignoreras av `git`):
+
+```bash
+cp .env.example .env
+nano .env
+```
+
+Alla inställningar kan anges i `.env` eller som miljövariabler (standardvärden finns i `p1_monitor/config.py`):
 
 | Variabel | Standardvärde | Beskrivning |
 | :--- | :--- | :--- |

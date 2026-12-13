@@ -2,7 +2,36 @@
 
 from dataclasses import dataclass
 import os
+from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+
+def load_env_file(env_path: str | Path | None = None) -> None:
+    """Load KEY=VALUE pairs from a local .env file without overriding existing env vars."""
+    if env_path is None:
+        custom = os.getenv("ENV_FILE")
+        path = Path(custom) if custom else Path(__file__).resolve().parent.parent / ".env"
+    else:
+        path = Path(env_path)
+
+    if not path.is_file():
+        return
+
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        if "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key:
+            os.environ.setdefault(key, value)
 
 
 def _get_int_env(name: str, default: int, minimum: int = 1) -> int:
@@ -71,7 +100,8 @@ class Config:
             return ZoneInfo("UTC")
 
     @classmethod
-    def from_env(cls) -> "Config":
+    def from_env(cls, env_path: str | Path | None = None) -> "Config":
+        load_env_file(env_path)
         elomrade = os.getenv("ELOMRADE", cls.elomrade).strip().upper()
         if elomrade not in {"SE1", "SE2", "SE3", "SE4"}:
             elomrade = cls.elomrade
