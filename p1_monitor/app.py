@@ -11,7 +11,7 @@ from flask_sock import Sock
 
 from .collector import SubscriberHub
 from .config import Config
-from .db import get_connection, init_db
+from .db import get_read_connection, init_db
 from .prices import PriceCache, get_tomorrow_prices_summary
 from .stats import get_day_history, get_monthly_overview, get_monthly_peaks
 
@@ -167,7 +167,7 @@ def create_app(
             .isoformat()
             .replace("+00:00", "Z")
         )
-        with get_connection(cfg.db_path) as conn:
+        with get_read_connection(cfg.db_path) as conn:
             rows = conn.execute(
                 "SELECT * FROM p1_measurements WHERE measured_at >= ? "
                 "ORDER BY measured_at ASC",

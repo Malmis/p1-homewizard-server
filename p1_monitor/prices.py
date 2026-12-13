@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 
-from .db import get_connection
+from .db import get_connection, get_read_connection
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +105,7 @@ def get_prices_for_date(
     date_str = target_date.strftime("%Y-%m-%d")
 
     try:
-        with get_connection(db_path) as conn:
+        with get_read_connection(db_path) as conn:
             row = conn.execute(
                 "SELECT json_data FROM daily_prices WHERE date_str = ?",
                 (date_str,),

@@ -6,7 +6,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
-from .db import get_connection
+from .db import get_connection, get_read_connection
 from .prices import find_cheapest_windows, get_price_key, get_prices_for_date
 
 logger = logging.getLogger(__name__)
@@ -132,7 +132,7 @@ def get_previous_year_day_comparison(
     prev_date = same_day_previous_year(target_date)
     start_utc, end_utc = local_day_utc_bounds(prev_date, tz)
 
-    with get_connection(db_path) as conn:
+    with get_read_connection(db_path) as conn:
         rows = conn.execute(
             "SELECT measured_at, active_power_w, total_import_kwh, total_export_kwh "
             "FROM p1_measurements "
@@ -158,43 +158,43 @@ def get_previous_year_day_comparison(
 
 
 def _ensure_day_cached(
-    conn,
     day: date,
     db_path: str,
     elomrade: str,
     tz: ZoneInfo,
     is_completed: bool,
 ) -> Tuple[float, float, float, Dict[int, float]]:
-    """Return (cost, import_kwh, export_kwh, hourly_import) for a day, caching completed days."""
+    """Return (cost, import_kwh, export_kwh, hourly_import) without holding locks across HTTP/loops."""
     date_str = day.strftime("%Y-%m-%d")
 
     if is_completed:
-        cached_day = conn.execute(
-            "SELECT total_kwh, total_cost, total_export_kwh FROM daily_stats WHERE date_str = ?",
-            (date_str,),
-        ).fetchone()
-        if cached_day is not None:
-            hourly_rows = conn.execute(
-                "SELECT hour, import_kwh FROM hourly_stats WHERE date_str = ?",
+        with get_read_connection(db_path) as conn:
+            cached_day = conn.execute(
+                "SELECT total_kwh, total_cost, total_export_kwh FROM daily_stats WHERE date_str = ?",
                 (date_str,),
-            ).fetchall()
-            # If day had consumption but hourly_stats isn't populated yet (migrated DB), compute once.
-            if hourly_rows or float(cached_day["total_kwh"]) == 0.0:
-                hourly_map = {int(r["hour"]): float(r["import_kwh"]) for r in hourly_rows}
-                return (
-                    float(cached_day["total_cost"]),
-                    float(cached_day["total_kwh"]),
-                    float(cached_day["total_export_kwh"]),
-                    hourly_map,
-                )
+            ).fetchone()
+            if cached_day is not None:
+                hourly_rows = conn.execute(
+                    "SELECT hour, import_kwh FROM hourly_stats WHERE date_str = ?",
+                    (date_str,),
+                ).fetchall()
+                if hourly_rows or float(cached_day["total_kwh"]) == 0.0:
+                    hourly_map = {int(r["hour"]): float(r["import_kwh"]) for r in hourly_rows}
+                    return (
+                        float(cached_day["total_cost"]),
+                        float(cached_day["total_kwh"]),
+                        float(cached_day["total_export_kwh"]),
+                        hourly_map,
+                    )
 
     start_utc, end_utc = local_day_utc_bounds(day, tz)
-    rows = conn.execute(
-        "SELECT measured_at, total_import_kwh, total_export_kwh FROM p1_measurements "
-        "WHERE measured_at >= ? AND measured_at < ? "
-        "ORDER BY measured_at ASC",
-        (start_utc, end_utc),
-    ).fetchall()
+    with get_read_connection(db_path) as conn:
+        rows = conn.execute(
+            "SELECT measured_at, total_import_kwh, total_export_kwh FROM p1_measurements "
+            "WHERE measured_at >= ? AND measured_at < ? "
+            "ORDER BY measured_at ASC",
+            (start_utc, end_utc),
+        ).fetchall()
 
     if len(rows) < 2:
         day_cost, day_kwh, day_export = 0.0, 0.0, 0.0
@@ -202,6 +202,7 @@ def _ensure_day_cached(
         hourly_export: Dict[int, float] = {}
         prices: Dict[str, float] = {}
     else:
+        # HTTP call happens completely outside any SQLite transaction
         prices = get_prices_for_date(day, db_path, elomrade)
         (
             day_cost,
@@ -214,19 +215,20 @@ def _ensure_day_cached(
 
     if is_completed and (prices or day_kwh == 0.0):
         now_utc = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        conn.execute(
-            "INSERT OR REPLACE INTO daily_stats "
-            "(date_str, total_kwh, total_cost, total_export_kwh, updated_at) "
-            "VALUES (?, ?, ?, ?, ?)",
-            (date_str, day_kwh, day_cost, day_export, now_utc),
-        )
-        all_hours = set(hourly_import.keys()) | set(hourly_export.keys())
-        for h in all_hours:
+        with get_connection(db_path) as conn:
             conn.execute(
-                "INSERT OR REPLACE INTO hourly_stats (date_str, hour, import_kwh, export_kwh) "
-                "VALUES (?, ?, ?, ?)",
-                (date_str, h, hourly_import.get(h, 0.0), hourly_export.get(h, 0.0)),
+                "INSERT OR REPLACE INTO daily_stats "
+                "(date_str, total_kwh, total_cost, total_export_kwh, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (date_str, day_kwh, day_cost, day_export, now_utc),
             )
+            all_hours = set(hourly_import.keys()) | set(hourly_export.keys())
+            for h in all_hours:
+                conn.execute(
+                    "INSERT OR REPLACE INTO hourly_stats (date_str, hour, import_kwh, export_kwh) "
+                    "VALUES (?, ?, ?, ?)",
+                    (date_str, h, hourly_import.get(h, 0.0), hourly_export.get(h, 0.0)),
+                )
 
     return day_cost, day_kwh, day_export, hourly_import
 
@@ -246,15 +248,14 @@ def calculate_period_stats(
     total_export = 0.0
     curr = start_date
 
-    with get_connection(db_path) as conn:
-        while curr <= end_date:
-            cost, kwh, exp, _ = _ensure_day_cached(
-                conn, curr, db_path, elomrade, tz, is_completed=(curr < ref_today)
-            )
-            total_cost += cost
-            total_kwh += kwh
-            total_export += exp
-            curr += timedelta(days=1)
+    while curr <= end_date:
+        cost, kwh, exp, _ = _ensure_day_cached(
+            curr, db_path, elomrade, tz, is_completed=(curr < ref_today)
+        )
+        total_cost += cost
+        total_kwh += kwh
+        total_export += exp
+        curr += timedelta(days=1)
 
     return round(total_cost, 2), round(total_kwh, 2), round(total_export, 2)
 
@@ -269,7 +270,7 @@ def get_day_history(
     prices = get_prices_for_date(target_date, db_path, elomrade)
     start_utc, end_utc = local_day_utc_bounds(target_date, tz)
 
-    with get_connection(db_path) as conn:
+    with get_read_connection(db_path) as conn:
         pts = [
             dict(r)
             for r in conn.execute(
@@ -323,26 +324,25 @@ def get_monthly_peaks(
     current_hour_kw: Optional[float] = None
 
     if start_d <= end_d:
-        with get_connection(db_path) as conn:
-            curr = start_d
-            while curr <= end_d:
-                _, _, _, hourly_map = _ensure_day_cached(
-                    conn, curr, db_path, elomrade, tz, is_completed=(curr < today)
-                )
-                date_str = curr.strftime("%Y-%m-%d")
-                for h, kwh in hourly_map.items():
-                    if kwh > 0:
-                        all_hours.append(
-                            {
-                                "date": date_str,
-                                "hour": h,
-                                "label": f"{date_str} {h:02d}:00–{(h + 1) % 24:02d}:00",
-                                "kw": round(kwh, 2),
-                            }
-                        )
-                if curr == today:
-                    current_hour_kw = round(hourly_map.get(current.hour, 0.0), 2)
-                curr += timedelta(days=1)
+        curr = start_d
+        while curr <= end_d:
+            _, _, _, hourly_map = _ensure_day_cached(
+                curr, db_path, elomrade, tz, is_completed=(curr < today)
+            )
+            date_str = curr.strftime("%Y-%m-%d")
+            for h, kwh in hourly_map.items():
+                if kwh > 0:
+                    all_hours.append(
+                        {
+                            "date": date_str,
+                            "hour": h,
+                            "label": f"{date_str} {h:02d}:00–{(h + 1) % 24:02d}:00",
+                            "kw": round(kwh, 2),
+                        }
+                    )
+            if curr == today:
+                current_hour_kw = round(hourly_map.get(current.hour, 0.0), 2)
+            curr += timedelta(days=1)
 
     all_hours.sort(key=lambda item: item["kw"], reverse=True)
     top3 = all_hours[:3]
@@ -367,64 +367,63 @@ def get_monthly_overview(
     ref_today = today or datetime.now(tz).date()
     months: List[Dict[str, Any]] = []
 
-    with get_connection(db_path) as conn:
-        for m in range(1, 13):
-            first_d = date(year, m, 1)
-            if first_d > ref_today:
-                months.append(
-                    {
-                        "month": f"{year:04d}-{m:02d}",
-                        "label": f"{m:02d}",
-                        "total_kwh": 0.0,
-                        "total_cost": 0.0,
-                        "total_export_kwh": 0.0,
-                    }
-                )
-                continue
+    for m in range(1, 13):
+        first_d = date(year, m, 1)
+        if first_d > ref_today:
+            months.append(
+                {
+                    "month": f"{year:04d}-{m:02d}",
+                    "label": f"{m:02d}",
+                    "total_kwh": 0.0,
+                    "total_cost": 0.0,
+                    "total_export_kwh": 0.0,
+                }
+            )
+            continue
 
-            last_dom = calendar.monthrange(year, m)[1]
-            end_d = min(date(year, m, last_dom), ref_today)
+        last_dom = calendar.monthrange(year, m)[1]
+        end_d = min(date(year, m, last_dom), ref_today)
 
-            # Fast path: check if there are any measurements in this month at all
-            m_start_utc, _ = local_day_utc_bounds(first_d, tz)
-            _, m_end_utc = local_day_utc_bounds(end_d, tz)
+        m_start_utc, _ = local_day_utc_bounds(first_d, tz)
+        _, m_end_utc = local_day_utc_bounds(end_d, tz)
+        with get_read_connection(db_path) as conn:
             has_data = conn.execute(
                 "SELECT 1 FROM p1_measurements WHERE measured_at >= ? AND measured_at < ? LIMIT 1",
                 (m_start_utc, m_end_utc),
             ).fetchone()
 
-            if not has_data:
-                months.append(
-                    {
-                        "month": f"{year:04d}-{m:02d}",
-                        "label": f"{m:02d}",
-                        "total_kwh": 0.0,
-                        "total_cost": 0.0,
-                        "total_export_kwh": 0.0,
-                    }
-                )
-                continue
-
-            m_cost, m_kwh, m_export = 0.0, 0.0, 0.0
-            curr = first_d
-            while curr <= end_d:
-                c, k, e, _ = _ensure_day_cached(
-                    conn, curr, db_path, elomrade, tz, is_completed=(curr < ref_today)
-                )
-                m_cost += c
-                m_kwh += k
-                m_export += e
-                curr += timedelta(days=1)
-
+        if not has_data:
             months.append(
                 {
                     "month": f"{year:04d}-{m:02d}",
                     "label": f"{m:02d}",
-                    "total_kwh": round(m_kwh, 2),
-                    "total_cost": round(m_cost, 2),
-                    "total_export_kwh": round(m_export, 2),
+                    "total_kwh": 0.0,
+                    "total_cost": 0.0,
+                    "total_export_kwh": 0.0,
                 }
             )
+            continue
+
+        m_cost, m_kwh, m_export = 0.0, 0.0, 0.0
+        curr = first_d
+        while curr <= end_d:
+            c, k, e, _ = _ensure_day_cached(
+                curr, db_path, elomrade, tz, is_completed=(curr < ref_today)
+            )
+            m_cost += c
+            m_kwh += k
+            m_export += e
+            curr += timedelta(days=1)
+
+        months.append(
+            {
+                "month": f"{year:04d}-{m:02d}",
+                "label": f"{m:02d}",
+                "total_kwh": round(m_kwh, 2),
+                "total_cost": round(m_cost, 2),
+                "total_export_kwh": round(m_export, 2),
+            }
+        )
 
     return {
         "year": year,

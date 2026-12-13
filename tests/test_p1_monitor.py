@@ -390,3 +390,43 @@ def test_flask_api_validation_and_routes(tmp_path):
         resp_tom = client.get("/api/prices/tomorrow")
         assert resp_tom.status_code == 200
         assert resp_tom.get_json()["available"] is False
+
+
+def test_concurrent_reads_and_writes_no_database_locked(tmp_path):
+    """Simulate collector writes running concurrently with history, peaks, and yearly overview."""
+    import concurrent.futures
+
+    db_path = str(tmp_path / "concurrent.db")
+    init_db(db_path)
+
+    for day in range(1, 10):
+        _seed_measurement(db_path, f"2026-01-{day:02d}T08:00:00Z", 1500.0, day * 10.0)
+        _seed_measurement(db_path, f"2026-01-{day:02d}T08:30:00Z", 1500.0, day * 10.0 + 2.0)
+
+    def writer_task():
+        for i in range(25):
+            _seed_measurement(
+                db_path,
+                f"2026-01-10T09:00:{i:02d}Z",
+                1200.0,
+                100.0 + i * 0.01,
+            )
+
+    with patch("p1_monitor.prices.requests.get") as mock_get:
+        mock_get.return_value.status_code = 200
+        mock_get.return_value.json.return_value = [
+            {"time_start": f"2026-01-01T{h:02d}:00:00+01:00", "SEK_per_kWh": 1.2}
+            for h in range(24)
+        ]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+            futures = [
+                ex.submit(writer_task),
+                ex.submit(get_day_history, date(2026, 1, 10), db_path, "SE3", STOCKHOLM),
+                ex.submit(get_monthly_peaks, 2026, 1, db_path, "SE3", STOCKHOLM),
+                ex.submit(get_monthly_overview, 2026, db_path, "SE3", STOCKHOLM, date(2026, 1, 10)),
+                ex.submit(writer_task),
+            ]
+            for fut in concurrent.futures.as_completed(futures):
+                fut.result()  # Raises if any sqlite3.OperationalError occurred
+

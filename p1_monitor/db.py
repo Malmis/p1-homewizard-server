@@ -1,24 +1,42 @@
-"""SQLite database helpers with WAL mode, busy timeout, and safe migrations."""
+"""SQLite database helpers with WAL mode, busy timeout, serialized writes, and safe migrations."""
 
 from contextlib import contextmanager
 import sqlite3
+import threading
 from typing import Iterator, Set
+
+# Serialize write transactions within this process so concurrent Flask/collector
+# threads queue cleanly instead of colliding on SQLite's file lock.
+DB_WRITE_LOCK = threading.RLock()
 
 
 @contextmanager
-def get_connection(db_path: str, timeout: float = 10.0) -> Iterator[sqlite3.Connection]:
-    """Yield a configured SQLite connection with WAL mode and row factory."""
+def get_read_connection(db_path: str, timeout: float = 30.0) -> Iterator[sqlite3.Connection]:
+    """Yield a read-only SQLite connection (does not acquire DB_WRITE_LOCK in WAL mode)."""
     conn = sqlite3.connect(db_path, timeout=timeout)
     conn.row_factory = sqlite3.Row
     try:
-        conn.execute("PRAGMA busy_timeout = 5000")
+        conn.execute("PRAGMA busy_timeout = 30000")
         yield conn
-        conn.commit()
-    except Exception:
-        conn.rollback()
-        raise
     finally:
         conn.close()
+
+
+@contextmanager
+def get_connection(db_path: str, timeout: float = 30.0) -> Iterator[sqlite3.Connection]:
+    """Yield a serialized read/write SQLite connection with WAL mode and busy timeout."""
+    with DB_WRITE_LOCK:
+        conn = sqlite3.connect(db_path, timeout=timeout)
+        conn.row_factory = sqlite3.Row
+        try:
+            conn.execute("PRAGMA busy_timeout = 30000")
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
 
 
 def _table_columns(conn: sqlite3.Connection, table_name: str) -> Set[str]:
