@@ -44,6 +44,7 @@ Systemet konfigureras via miljövariabler (med standardvärden i `p1_monitor/con
 | `GRID_FEE_SEK` | `0.30` | Standard överföringsavgift (kr/kWh exkl. moms) |
 | `SUPPLIER_MARKUP_SEK` | `0.05` | Standard elhandlarpåslag (kr/kWh exkl. moms) |
 | `VAT_PCT` | `25` | Standard moms i procent |
+| `FIXED_MONTHLY_FEE_SEK` | `0` | Fast elnätsavgift per månad (kr/mån inkl. moms) |
 | `NOTIFY_WEBHOOK_URL` | *(tom)* | Webhook-URL (t.ex. `https://ntfy.sh/ditt-topic`, Discord eller Slack) |
 | `NOTIFY_FUSE_THRESHOLD_PCT` | `90` | Skicka notis när en fas når denna % av huvudsäkringen |
 | `NOTIFY_OFFLINE_SECONDS` | `120` | Skicka notis om P1-mätaren inte svarat på X sekunder |

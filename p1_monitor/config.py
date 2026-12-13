@@ -61,6 +61,7 @@ class Config:
     default_grid_fee_sek: float = 0.30
     default_supplier_markup_sek: float = 0.05
     default_vat_pct: float = 25.0
+    default_fixed_monthly_fee_sek: float = 0.0
 
     @property
     def tz(self) -> ZoneInfo:
@@ -109,5 +110,8 @@ class Config:
             ),
             default_vat_pct=_get_float_env(
                 "VAT_PCT", cls.default_vat_pct, minimum=0.0
+            ),
+            default_fixed_monthly_fee_sek=_get_float_env(
+                "FIXED_MONTHLY_FEE_SEK", cls.default_fixed_monthly_fee_sek, minimum=0.0
             ),
         )

@@ -26,6 +26,7 @@ const SERVER_DEFAULTS = window.P1_DEFAULTS || {
   gridFeeSek: 0.30,
   supplierMarkupSek: 0.05,
   vatPct: 25,
+  fixedMonthlyFeeSek: 0,
 };
 
 let settings = loadSettings();
@@ -52,6 +53,7 @@ function loadSettings() {
     gridFeeSek: SERVER_DEFAULTS.gridFeeSek,
     supplierMarkupSek: SERVER_DEFAULTS.supplierMarkupSek,
     vatPct: SERVER_DEFAULTS.vatPct,
+    fixedMonthlyFeeSek: SERVER_DEFAULTS.fixedMonthlyFeeSek || 0,
     mainFuseA: SERVER_DEFAULTS.mainFuseA,
   };
   try {
@@ -73,6 +75,7 @@ function syncSettingsUI() {
   document.getElementById('cfgGridFee').value = settings.gridFeeSek;
   document.getElementById('cfgSupplierMarkup').value = settings.supplierMarkupSek;
   document.getElementById('cfgVatPct').value = settings.vatPct;
+  document.getElementById('cfgFixedMonthlyFee').value = settings.fixedMonthlyFeeSek;
   document.getElementById('cfgMainFuse').value = settings.mainFuseA;
   document.getElementById('fuse-label').innerText = settings.mainFuseA;
 }
@@ -88,6 +91,7 @@ function resetSettings() {
     gridFeeSek: SERVER_DEFAULTS.gridFeeSek,
     supplierMarkupSek: SERVER_DEFAULTS.supplierMarkupSek,
     vatPct: SERVER_DEFAULTS.vatPct,
+    fixedMonthlyFeeSek: SERVER_DEFAULTS.fixedMonthlyFeeSek || 0,
     mainFuseA: SERVER_DEFAULTS.mainFuseA,
   };
   persistSettings();
@@ -104,6 +108,7 @@ function saveSettingsFromInputs() {
   settings.gridFeeSek = parsePos('cfgGridFee', SERVER_DEFAULTS.gridFeeSek);
   settings.supplierMarkupSek = parsePos('cfgSupplierMarkup', SERVER_DEFAULTS.supplierMarkupSek);
   settings.vatPct = parsePos('cfgVatPct', SERVER_DEFAULTS.vatPct);
+  settings.fixedMonthlyFeeSek = parsePos('cfgFixedMonthlyFee', SERVER_DEFAULTS.fixedMonthlyFeeSek || 0);
   settings.mainFuseA = Math.max(6, Math.round(parsePos('cfgMainFuse', SERVER_DEFAULTS.mainFuseA)));
   persistSettings();
   syncSettingsUI();
@@ -114,6 +119,26 @@ function onTaxToggleChange() {
   settings.includeTax = document.getElementById('includeTaxToggle').checked;
   persistSettings();
   rerenderAllPriceViews();
+}
+
+function fixedMonthlyFee() {
+  if (!settings.includeTax) return 0;
+  return Number(settings.fixedMonthlyFeeSek) || 0;
+}
+
+function fixedDailyFee(dateStr) {
+  const monthly = fixedMonthlyFee();
+  if (monthly <= 0) return 0;
+  const parts = (dateStr || '').split('-');
+  if (parts.length >= 2) {
+    const year = parseInt(parts[0], 10);
+    const month = parseInt(parts[1], 10);
+    if (Number.isFinite(year) && Number.isFinite(month)) {
+      const daysInMonth = new Date(year, month, 0).getDate();
+      return monthly / daysInMonth;
+    }
+  }
+  return monthly / 30;
 }
 
 // --- Exact tax & fee math ---
@@ -517,8 +542,10 @@ function renderHistoryCharts() {
 }
 
 function renderHistoryData(data) {
-  const dayCost = effectiveTotalCost(data.total_cost, data.total_kwh);
-  const monCost = effectiveTotalCost(data.monthly_cost, data.monthly_kwh);
+  const dailyFixed = fixedDailyFee(data.date);
+  const monthlyFixed = fixedMonthlyFee();
+  const dayCost = effectiveTotalCost(data.total_cost, data.total_kwh) + (data.total_kwh > 0 ? dailyFixed : 0);
+  const monCost = effectiveTotalCost(data.monthly_cost, data.monthly_kwh) + (data.monthly_kwh > 0 ? monthlyFixed : 0);
 
   document.getElementById('hKwh').innerText = `${fmtNum(data.total_kwh, 2)} kWh`;
   document.getElementById('hCost').innerText = `${fmtNum(dayCost, 2)} kr`;
@@ -532,13 +559,18 @@ function renderHistoryData(data) {
   const mode = document.getElementById('compareMode').value;
 
   comps.forEach((comp) => {
-    const compCost = effectiveTotalCost(comp.total_cost, comp.total_kwh);
+    const compFixed = comp.total_kwh > 0 ? fixedDailyFee(comp.date) : 0;
+    const compCost = effectiveTotalCost(comp.total_cost, comp.total_kwh) + compFixed;
     const diffPct = comp.total_kwh > 0 ? Math.round(((data.total_kwh - comp.total_kwh) / comp.total_kwh) * 100) : null;
     const pctTxt = diffPct !== null ? ` (${diffPct > 0 ? '+' : ''}${diffPct}%)` : '';
     const tag = comp.label || comp.date;
     kwhSubLines.push(`${tag}: ${fmtNum(comp.total_kwh, 2)} kWh${pctTxt}`);
     costSubLines.push(`${tag}: ${fmtNum(compCost, 2)} kr`);
   });
+
+  if (dailyFixed > 0 && data.total_kwh > 0) {
+    costSubLines.push(`varav fast: ${fmtNum(dailyFixed, 2)} kr/dag`);
+  }
 
   const reqDates = data.comparison_requested_dates || [];
   if (comps.length === 0 && mode !== 'none' && mode !== 'auto' && reqDates.length > 0) {
@@ -556,6 +588,8 @@ function renderHistoryData(data) {
   document.getElementById('hCostSub').innerText = costSubLines.join('\n');
   document.getElementById('monKwhSub').innerText =
     data.monthly_export_kwh > 0 ? `Export: ${fmtNum(data.monthly_export_kwh, 1)} kWh` : '';
+  document.getElementById('monCostSub').innerText =
+    monthlyFixed > 0 && data.monthly_kwh > 0 ? `Inkl. fast: ${fmtNum(monthlyFixed, 0)} kr/mån` : '';
 
   const cheapestWrap = document.getElementById('day-cheapest-wrap');
   if (data.cheapest_windows && data.cheapest_windows.length > 0) {
@@ -715,7 +749,16 @@ async function loadPeaks(monthStr) {
 // --- Yearly / Monthly Overview ---
 function renderYearlyData(data) {
   document.getElementById('overview-year').innerText = data.year;
-  const yearCost = effectiveTotalCost(data.year_total_cost, data.year_total_kwh);
+  const monthlyFixed = fixedMonthlyFee();
+  const months = data.months || [];
+  const kwhVals = months.map((m) => m.total_kwh);
+  const costVals = months.map((m) => {
+    const variable = effectiveTotalCost(m.total_cost, m.total_kwh);
+    const fixed = m.total_kwh > 0 ? monthlyFixed : 0;
+    return Number((variable + fixed).toFixed(2));
+  });
+  const yearCost = costVals.reduce((acc, v) => acc + v, 0);
+
   document.getElementById('yearKwh').innerText = `${fmtNum(data.year_total_kwh, 1)} kWh`;
   document.getElementById('yearCost').innerText = `${fmtNum(yearCost, 2)} kr`;
 
@@ -728,9 +771,6 @@ function renderYearlyData(data) {
   }
 
   const colors = getChartColors();
-  const months = data.months || [];
-  const kwhVals = months.map((m) => m.total_kwh);
-  const costVals = months.map((m) => Number(effectiveTotalCost(m.total_cost, m.total_kwh).toFixed(2)));
 
   if (yChart) yChart.destroy();
   yChart = new Chart(document.getElementById('yChart'), {

@@ -55,6 +55,7 @@ def create_app(
             "gridFeeSek": cfg.default_grid_fee_sek,
             "supplierMarkupSek": cfg.default_supplier_markup_sek,
             "vatPct": cfg.default_vat_pct,
+            "fixedMonthlyFeeSek": cfg.default_fixed_monthly_fee_sek,
         }
         return render_template("index.html", elomrade=cfg.elomrade, ui_defaults=ui_defaults)
 
