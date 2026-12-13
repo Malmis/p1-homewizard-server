@@ -46,24 +46,24 @@
       <div class="settings-grid">
         <label>
           <span>Energiskatt (kr/kWh)</span>
-          <input type="number" step="0.001" min="0" id="cfgEnergyTax" onchange="saveSettingsFromInputs()">
+          <input type="number" step="any" min="0" id="cfgEnergyTax" onchange="saveSettingsFromInputs()">
         </label>
         <label>
           <span>Elnätsavgift (kr/kWh)</span>
-          <input type="number" step="0.01" min="0" id="cfgGridFee" onchange="saveSettingsFromInputs()">
+          <input type="number" step="any" min="0" id="cfgGridFee" onchange="saveSettingsFromInputs()">
         </label>
         <label>
           <span>Elhandlarpåslag (kr/kWh)</span>
-          <input type="number" step="0.01" min="0" id="cfgSupplierMarkup" onchange="saveSettingsFromInputs()">
+          <input type="number" step="any" min="0" id="cfgSupplierMarkup" onchange="saveSettingsFromInputs()">
         </label>
         <label>
           <span>Moms (%)</span>
-          <input type="number" step="1" min="0" max="100" id="cfgVatPct" onchange="saveSettingsFromInputs()">
+          <input type="number" step="any" min="0" max="100" id="cfgVatPct" onchange="saveSettingsFromInputs()">
         </label>
         <label class="fixed-fee-setting">
           <span>Fast elnätsavgift (kr)</span>
           <div class="inline-field">
-            <input type="number" step="1" min="0" id="cfgFixedFeeAmount" onchange="saveSettingsFromInputs()">
+            <input type="number" step="any" min="0" id="cfgFixedFeeAmount" onchange="saveSettingsFromInputs()">
             <select id="cfgFixedFeePeriod" onchange="saveSettingsFromInputs()">
               <option value="year">kr/år</option>
               <option value="month">kr/mån</option>
