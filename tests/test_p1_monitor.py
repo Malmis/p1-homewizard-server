@@ -430,3 +430,56 @@ def test_concurrent_reads_and_writes_no_database_locked(tmp_path):
             for fut in concurrent.futures.as_completed(futures):
                 fut.result()  # Raises if any sqlite3.OperationalError occurred
 
+
+def test_previous_month_and_custom_day_comparison(tmp_path):
+    from p1_monitor.stats import subtract_months
+
+    assert subtract_months(date(2026, 3, 31), 1) == date(2026, 2, 28)
+    assert subtract_months(date(2026, 1, 15), 2) == date(2025, 11, 15)
+    assert subtract_months(date(2026, 12, 13), 1) == date(2026, 11, 13)
+
+    db_path = str(tmp_path / "compare.db")
+    init_db(db_path)
+
+    with get_connection(db_path) as conn:
+        for ds, p in (("2026-10-13", 0.8), ("2026-11-13", 1.2), ("2026-12-13", 1.5)):
+            conn.execute(
+                "INSERT INTO daily_prices (date_str, json_data) VALUES (?, ?)",
+                (ds, json.dumps(_make_96_prices(p))),
+            )
+
+    # Seed previous month (2026-11-13) and 2 months ago (2026-10-13), NO previous year!
+    _seed_measurement(db_path, "2026-10-13T08:00:00Z", 900.0, 10.0)
+    _seed_measurement(db_path, "2026-10-13T08:30:00Z", 900.0, 11.5)
+    _seed_measurement(db_path, "2026-11-13T08:00:00Z", 1200.0, 20.0)
+    _seed_measurement(db_path, "2026-11-13T08:30:00Z", 1200.0, 22.5)
+    _seed_measurement(db_path, "2026-12-13T08:00:00Z", 1500.0, 30.0)
+    _seed_measurement(db_path, "2026-12-13T08:30:00Z", 1500.0, 33.0)
+
+    with patch("p1_monitor.prices.requests.get") as mock_get:
+        # auto falls back to prev_month when prev_year has no data
+        h_auto = get_day_history(date(2026, 12, 13), db_path, "SE3", STOCKHOLM, compare_mode="auto")
+        assert h_auto["comparison"] is not None
+        assert h_auto["comparison"]["date"] == "2026-11-13"
+        assert h_auto["comparison"]["total_kwh"] == 2.5
+
+        # prev_2m picks 2026-10-13
+        h_2m = get_day_history(date(2026, 12, 13), db_path, "SE3", STOCKHOLM, compare_mode="prev_2m")
+        assert h_2m["comparison"]["date"] == "2026-10-13"
+        assert h_2m["comparison"]["total_kwh"] == 1.5
+
+        # custom explicit date
+        h_custom = get_day_history(date(2026, 12, 13), db_path, "SE3", STOCKHOLM, compare_mode="2026-10-13")
+        assert h_custom["comparison"]["date"] == "2026-10-13"
+
+        # none disables comparison
+        h_none = get_day_history(date(2026, 12, 13), db_path, "SE3", STOCKHOLM, compare_mode="none")
+        assert h_none["comparison"] is None
+        mock_get.assert_not_called()
+
+    # Invalid compare param -> HTTP 400
+    app = create_app(config=Config(db_path=db_path, elomrade="SE3"))
+    client = app.test_client()
+    assert client.get("/api/history?date=2026-12-13&compare=invalid").status_code == 400
+
+

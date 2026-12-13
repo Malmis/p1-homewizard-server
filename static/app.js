@@ -403,7 +403,8 @@ function renderHistoryCharts() {
   if (!lastHistoryData) return;
   const data = lastHistoryData;
   const colors = getChartColors();
-  const showPrev = document.getElementById('showPrevYearToggle').checked && data.prev_year && data.prev_year.points.length > 0;
+  const comp = data.comparison || data.prev_year;
+  const showComp = comp && comp.points && comp.points.length > 0;
 
   if (hChart) hChart.destroy();
   const hDatasets = [
@@ -419,10 +420,10 @@ function renderHistoryCharts() {
     },
   ];
 
-  if (showPrev) {
+  if (showComp) {
     hDatasets.push({
-      label: `Effekt ${data.prev_year.date} (W)`,
-      data: data.prev_year.points
+      label: `Effekt ${comp.date} (W)`,
+      data: comp.points
         .map((p) => ({ x: parseToLocalDate(p.measured_at), y: p.active_power_w }))
         .filter((pt) => pt.x !== null),
       borderColor: '#f97316',
@@ -515,22 +516,24 @@ function renderHistoryData(data) {
   document.getElementById('monKwh').innerText = `${fmtNum(data.monthly_kwh, 1)} kWh`;
   document.getElementById('monCost').innerText = `${fmtNum(monCost, 2)} kr`;
 
-  // Subtitles for previous-year comparison and solar export
   const kwhSubParts = [];
   const costSubParts = [];
+  const comp = data.comparison || data.prev_year;
+  const statusEl = document.getElementById('compareStatus');
+  const mode = document.getElementById('compareMode').value;
 
-  if (data.prev_year) {
-    const py = data.prev_year;
-    const pyCost = effectiveTotalCost(py.total_cost, py.total_kwh);
-    const diffPct = py.total_kwh > 0 ? Math.round(((data.total_kwh - py.total_kwh) / py.total_kwh) * 100) : null;
+  if (comp) {
+    const compCost = effectiveTotalCost(comp.total_cost, comp.total_kwh);
+    const diffPct = comp.total_kwh > 0 ? Math.round(((data.total_kwh - comp.total_kwh) / comp.total_kwh) * 100) : null;
     const pctTxt = diffPct !== null ? ` (${diffPct > 0 ? '+' : ''}${diffPct}%)` : '';
-    kwhSubParts.push(`${py.date}: ${fmtNum(py.total_kwh, 2)} kWh${pctTxt}`);
-    costSubParts.push(`${py.date}: ${fmtNum(pyCost, 2)} kr`);
-
-    document.getElementById('prevYearToggleWrap').classList.remove('hidden');
-    document.getElementById('prevYearToggleLabel').innerText = `Jämför ${py.date}`;
+    kwhSubParts.push(`${comp.date}: ${fmtNum(comp.total_kwh, 2)} kWh${pctTxt}`);
+    costSubParts.push(`${comp.date}: ${fmtNum(compCost, 2)} kr`);
+    statusEl.classList.add('hidden');
+  } else if (mode !== 'none' && mode !== 'auto' && data.comparison_requested_date) {
+    statusEl.innerText = `Ingen data för ${data.comparison_requested_date}`;
+    statusEl.classList.remove('hidden');
   } else {
-    document.getElementById('prevYearToggleWrap').classList.add('hidden');
+    statusEl.classList.add('hidden');
   }
 
   if (data.total_export_kwh > 0) {
@@ -553,11 +556,38 @@ function renderHistoryData(data) {
   renderHistoryCharts();
 }
 
+function getCompareQueryValue() {
+  const mode = document.getElementById('compareMode').value;
+  if (mode === 'custom') {
+    const customDate = document.getElementById('compareDate').value;
+    return customDate || 'none';
+  }
+  return mode;
+}
+
+function onCompareModeChange() {
+  const mode = document.getElementById('compareMode').value;
+  localStorage.setItem('p1_compare_mode', mode);
+  const customInput = document.getElementById('compareDate');
+  if (mode === 'custom') {
+    customInput.classList.remove('hidden');
+    if (!customInput.value) {
+      const d = parseToLocalDate(`${document.getElementById('hDate').value}T12:00:00Z`) || new Date();
+      d.setMonth(d.getMonth() - 1);
+      customInput.value = getLocalDateString(d);
+    }
+  } else {
+    customInput.classList.add('hidden');
+  }
+  loadHistory();
+}
+
 async function loadHistory() {
   try {
     const d = document.getElementById('hDate').value;
     if (!d) return;
-    const res = await fetch(`/api/history?date=${encodeURIComponent(d)}`);
+    const compareVal = getCompareQueryValue();
+    const res = await fetch(`/api/history?date=${encodeURIComponent(d)}&compare=${encodeURIComponent(compareVal)}`);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     lastHistoryData = data;
@@ -876,6 +906,14 @@ window.addEventListener('load', () => {
   const todayStr = getLocalDateString();
   document.getElementById('hDate').value = todayStr;
   overviewYear = parseInt(todayStr.slice(0, 4), 10);
+
+  const savedCompare = localStorage.getItem('p1_compare_mode');
+  if (savedCompare && savedCompare !== 'custom') {
+    const sel = document.getElementById('compareMode');
+    if ([...sel.options].some((o) => o.value === savedCompare)) {
+      sel.value = savedCompare;
+    }
+  }
 
   const colors = getChartColors();
   pie = new Chart(document.getElementById('pie'), {

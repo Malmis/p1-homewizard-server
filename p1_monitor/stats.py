@@ -44,6 +44,15 @@ def same_day_previous_year(target_date: date) -> date:
         return date(target_date.year - 1, 2, 28)
 
 
+def subtract_months(target_date: date, months: int) -> date:
+    """Return the same day N months earlier, clamping day to the target month's length."""
+    total_months = (target_date.year * 12 + (target_date.month - 1)) - months
+    new_year = total_months // 12
+    new_month = (total_months % 12) + 1
+    last_day = calendar.monthrange(new_year, new_month)[1]
+    return date(new_year, new_month, min(target_date.day, last_day))
+
+
 def compute_day_breakdown(
     rows: List[Any],
     prices: Dict[str, float],
@@ -89,12 +98,12 @@ def compute_day_breakdown(
     return total_cost, total_kwh, total_export, quarterly_kwh, hourly_import, hourly_export
 
 
-def _downsample_and_align_prev_year(
+def _downsample_and_align_comparison(
     rows: List[Any],
     target_date: date,
     tz: ZoneInfo,
 ) -> List[Dict[str, Any]]:
-    """Aggregate previous-year readings into 1-minute buckets aligned onto target_date."""
+    """Aggregate comparison-day readings into 1-minute buckets aligned onto target_date."""
     buckets: Dict[Tuple[int, int], List[float]] = {}
     for r in rows:
         power = r["active_power_w"]
@@ -122,15 +131,15 @@ def _downsample_and_align_prev_year(
     return aligned
 
 
-def get_previous_year_day_comparison(
+def get_day_comparison(
     target_date: date,
+    compare_date: date,
     db_path: str,
     elomrade: str,
     tz: ZoneInfo,
 ) -> Optional[Dict[str, Any]]:
-    """Return comparison data for the same calendar day one year earlier, or None if no data."""
-    prev_date = same_day_previous_year(target_date)
-    start_utc, end_utc = local_day_utc_bounds(prev_date, tz)
+    """Return comparison data for compare_date aligned onto target_date, or None if no data."""
+    start_utc, end_utc = local_day_utc_bounds(compare_date, tz)
 
     with get_read_connection(db_path) as conn:
         rows = conn.execute(
@@ -144,17 +153,67 @@ def get_previous_year_day_comparison(
     if not rows:
         return None
 
-    prices = get_prices_for_date(prev_date, db_path, elomrade) if len(rows) >= 2 else {}
+    prices = get_prices_for_date(compare_date, db_path, elomrade) if len(rows) >= 2 else {}
     cost, kwh, export_kwh, _, _, _ = compute_day_breakdown(rows, prices, tz)
-    aligned_points = _downsample_and_align_prev_year(rows, target_date, tz)
+    aligned_points = _downsample_and_align_comparison(rows, target_date, tz)
 
     return {
-        "date": prev_date.strftime("%Y-%m-%d"),
+        "date": compare_date.strftime("%Y-%m-%d"),
         "total_kwh": round(kwh, 2),
         "total_cost": round(cost, 2),
         "total_export_kwh": round(export_kwh, 2),
         "points": aligned_points,
     }
+
+
+def get_previous_year_day_comparison(
+    target_date: date,
+    db_path: str,
+    elomrade: str,
+    tz: ZoneInfo,
+) -> Optional[Dict[str, Any]]:
+    """Return comparison data for the same calendar day one year earlier, or None if no data."""
+    return get_day_comparison(
+        target_date, same_day_previous_year(target_date), db_path, elomrade, tz
+    )
+
+
+COMPARE_MONTH_OFFSETS = {
+    "prev_month": 1,
+    "prev_2m": 2,
+    "prev_3m": 3,
+    "prev_6m": 6,
+    "prev_year": 12,
+}
+
+
+def resolve_comparison(
+    target_date: date,
+    compare_mode: str,
+    db_path: str,
+    elomrade: str,
+    tz: ZoneInfo,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Resolve comparison data and requested comparison date string for a compare mode."""
+    mode = (compare_mode or "auto").strip().lower()
+    if mode == "none":
+        return None, None
+
+    if mode == "auto":
+        # Prefer same day previous year; fall back to same day previous month.
+        for candidate in (same_day_previous_year(target_date), subtract_months(target_date, 1)):
+            comp = get_day_comparison(target_date, candidate, db_path, elomrade, tz)
+            if comp is not None:
+                return comp, candidate.strftime("%Y-%m-%d")
+        return None, None
+
+    if mode in COMPARE_MONTH_OFFSETS:
+        cdate = subtract_months(target_date, COMPARE_MONTH_OFFSETS[mode])
+        return get_day_comparison(target_date, cdate, db_path, elomrade, tz), cdate.strftime("%Y-%m-%d")
+
+    # Explicit YYYY-MM-DD date
+    cdate = datetime.strptime(mode, "%Y-%m-%d").date()
+    return get_day_comparison(target_date, cdate, db_path, elomrade, tz), cdate.strftime("%Y-%m-%d")
 
 
 def _ensure_day_cached(
@@ -265,8 +324,9 @@ def get_day_history(
     db_path: str,
     elomrade: str,
     tz: ZoneInfo,
+    compare_mode: str = "auto",
 ) -> Dict[str, Any]:
-    """Return full history data, prices, cheapest windows, stats, and prev-year comparison."""
+    """Return full history data, prices, cheapest windows, stats, and day comparison."""
     prices = get_prices_for_date(target_date, db_path, elomrade)
     start_utc, end_utc = local_day_utc_bounds(target_date, tz)
 
@@ -287,7 +347,11 @@ def get_day_history(
     mon_cost, mon_kwh, mon_export = calculate_period_stats(
         target_date.replace(day=1), target_date, db_path, elomrade, tz
     )
-    prev_year = get_previous_year_day_comparison(target_date, db_path, elomrade, tz)
+    comparison, comparison_requested_date = resolve_comparison(
+        target_date, compare_mode, db_path, elomrade, tz
+    )
+    prev_year_str = same_day_previous_year(target_date).strftime("%Y-%m-%d")
+    prev_year = comparison if (comparison and comparison["date"] == prev_year_str) else None
 
     return {
         "date": target_date.strftime("%Y-%m-%d"),
@@ -301,6 +365,8 @@ def get_day_history(
         "cheapest_windows": find_cheapest_windows(prices) if prices else [],
         "quarterly_kwh": {k: round(v, 4) for k, v in quarterly_kwh.items()},
         "points": pts,
+        "comparison": comparison,
+        "comparison_requested_date": comparison_requested_date,
         "prev_year": prev_year,
     }
 

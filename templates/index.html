@@ -125,10 +125,18 @@
         <h3>Historik &amp; Ekonomi</h3>
         <div class="controls">
           <input type="date" id="hDate" onchange="onHistoryDateChange()">
-          <label id="prevYearToggleWrap" class="tax-toggle hidden" title="Visa jämförelsekurva från samma dag föregående år">
-            <input type="checkbox" id="showPrevYearToggle" checked onchange="renderHistoryCharts()">
-            <span id="prevYearToggleLabel">Jämför föreg. år</span>
-          </label>
+          <select id="compareMode" onchange="onCompareModeChange()" title="Välj jämförelseperiod för effektgraf och dygnsförbrukning">
+            <option value="auto">Jämför: Automatisk (år → mån)</option>
+            <option value="prev_month">Jämför: Föregående månad</option>
+            <option value="prev_2m">Jämför: 2 månader sedan</option>
+            <option value="prev_3m">Jämför: 3 månader sedan</option>
+            <option value="prev_6m">Jämför: 6 månader sedan</option>
+            <option value="prev_year">Jämför: Föregående år</option>
+            <option value="custom">Jämför: Valfritt datum...</option>
+            <option value="none">Ingen jämförelse</option>
+          </select>
+          <input type="date" id="compareDate" class="hidden" onchange="loadHistory()">
+          <span id="compareStatus" class="muted-text hidden"></span>
           <div class="export-group">
             <button type="button" onclick="exportHistoryWattCSV()" class="btn">Effekt-CSV</button>
             <button type="button" onclick="savePNG('hChart')" class="btn">Effekt-PNG</button>

@@ -84,9 +84,21 @@ def create_app(
                     400,
                 )
 
+        compare_mode = request.args.get("compare", "auto").strip()
         try:
-            history = get_day_history(target_date, cfg.db_path, cfg.elomrade, cfg.tz)
+            history = get_day_history(
+                target_date, cfg.db_path, cfg.elomrade, cfg.tz, compare_mode=compare_mode
+            )
             return jsonify(history)
+        except ValueError:
+            return (
+                jsonify(
+                    {
+                        "error": "Ogiltig jämförelseparameter. Använd auto, none, prev_month, prev_2m, prev_3m, prev_6m, prev_year eller YYYY-MM-DD."
+                    }
+                ),
+                400,
+            )
         except Exception as exc:
             logger.exception("Failed loading history for %s: %s", target_date, exc)
             return jsonify({"error": "Kunde inte läsa historik."}), 500
