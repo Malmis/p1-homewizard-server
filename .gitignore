@@ -1,1 +1,17 @@
+# SQLite database and WAL files
 p1.db
+p1.db-wal
+p1.db-shm
+*.db
+*.db-wal
+*.db-shm
+
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# Local environment overrides
+.env

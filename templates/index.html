@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="sv">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>P1 Monitor Pro</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1"></script>
+  <script src="https://cdn.jsdelivr.net/npm/date-fns@3.6.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-adapter-date-fns@3.0.0"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-zoom@2.0.1"></script>
+</head>
+<body>
+  <div class="container">
+    <div class="card header-bar">
+      <div class="header-title">
+        <h2>Energimonitor P1</h2>
+        <span class="badge">{{ elomrade }}</span>
+        <span id="ws-status" class="status-pill status-connecting">Ansluter...</span>
+      </div>
+      <div class="controls">
+        <button type="button" onclick="toggleTheme()">🌓 Tema</button>
+        <button type="button" class="range-btn active" onclick="changeRange(1, this)">1h</button>
+        <button type="button" class="range-btn" onclick="changeRange(6, this)">6h</button>
+        <button type="button" class="range-btn" onclick="changeRange(24, this)">24h</button>
+        <button type="button" onclick="savePNG('chart')" class="btn">Spara PNG</button>
+        <button type="button" onclick="resetMainZoom()" class="btn">Reset Zoom</button>
+      </div>
+    </div>
+
+    <div class="main-grid">
+      <div class="card">
+        <div class="chart-container"><canvas id="chart"></canvas></div>
+      </div>
+      <div class="card phase-card">
+        <h4>Fasbalans</h4>
+        <div class="pie-container"><canvas id="pie"></canvas></div>
+        <div class="phase-grid">
+          <div><small class="phase-l1-label">L1</small><br><span id="phase-l1" class="phase-val">-</span></div>
+          <div><small class="phase-l2-label">L2</small><br><span id="phase-l2" class="phase-val">-</span></div>
+          <div><small class="phase-l3-label">L3</small><br><span id="phase-l3" class="phase-val">-</span></div>
+        </div>
+        <p id="total-a" class="phase-total">Totalt: - A</p>
+        <p class="imbalance-row">
+          Max obalans: <span id="phase-imbalance" class="imbalance-badge">- A</span>
+        </p>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat-card">Effekt<span id="val-w" class="stat-val">- W</span></div>
+      <div class="stat-card">Ström (L1/L2/L3)<span id="val-a" class="stat-val">- A</span></div>
+      <div class="stat-card">Spänning (L1/L2/L3)<span id="val-v-multi" class="stat-val">- V</span></div>
+      <div class="stat-card">Pris nu (kvart)<span id="val-price" class="stat-val">- kr</span></div>
+    </div>
+
+    <div class="card">
+      <div class="section-header">
+        <h3>Historik &amp; Ekonomi</h3>
+        <div class="controls">
+          <input type="date" id="hDate" onchange="loadHistory()">
+          <div class="export-group">
+            <button type="button" onclick="exportHistoryWattCSV()" class="btn">Effekt-CSV</button>
+            <button type="button" onclick="savePNG('hChart')" class="btn">Effekt-PNG</button>
+            <button type="button" onclick="exportCSV()" class="btn">All Data-CSV</button>
+            <button type="button" onclick="savePNG('pChart')" class="btn">Pris-PNG</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stats">
+        <div class="stat-card accent-emerald">Dygn (kWh)<span id="hKwh" class="stat-val">-</span></div>
+        <div class="stat-card accent-blue">Dygn (kr)<span id="hCost" class="stat-val">-</span></div>
+        <div class="stat-card accent-violet">Månad (kWh)<span id="monKwh" class="stat-val">-</span></div>
+        <div class="stat-card accent-fuchsia">Månad (kr)<span id="monCost" class="stat-val">-</span></div>
+      </div>
+
+      <div class="history-grid">
+        <div class="chart-container"><canvas id="hChart"></canvas></div>
+        <div class="chart-container"><canvas id="pChart"></canvas></div>
+      </div>
+
+      <div class="footer-kred">
+        <p>
+          <a href="https://www.elprisetjustnu.se" target="_blank" rel="noopener noreferrer">
+            <img src="https://i.bnfcl.io/hva-koster-strommen/elpriser-tillhandahalls-av-elprisetjustnu_ttNExOIU_.png" alt="Elpriser från elprisetjustnu.se" width="200" height="45">
+          </a>
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
